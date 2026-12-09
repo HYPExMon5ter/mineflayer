@@ -2,22 +2,29 @@ const assert = require('assert')
 const { once, onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = () => {
-  async function runTest (bot, testFunction) {
+  async function awaitTestBanner (bot, name) {
+    await onceWithCleanup(bot, 'messagestr', {
+      timeout: 5000,
+      checkCondition: (msg) => msg.includes(`### Starting chat ${name}`)
+    })
+  }
+
+  async function runTest (bot, name, testFunction) {
+    await awaitTestBanner(bot, name)
     await testFunction(bot)
   }
 
   const tests = []
 
   function addTest (name, f) {
-    tests[name] = bot => runTest(bot, f)
+    tests[name] = bot => runTest(bot, name, f)
   }
 
   addTest('start tests', async (bot) => {
-    await once(bot, 'message') // => <flatbot> starting chat test message event
+    // Banner already awaited by runTest
   })
 
   addTest('test message event', async (bot) => {
-    await bot.test.wait(500)
     bot.chat('/tellraw @p {"translate":"language.name"}')
     const [json] = await once(bot, 'message')
     const str = json.toString()
@@ -25,7 +32,6 @@ module.exports = () => {
   })
 
   addTest('test chatAddPattern', async (bot) => {
-    await once(bot, 'message') // => starting chat test chatAddPattern
     bot.chat('/tellraw @p {"translate":"chat.type.text", "with":["U9G", "Hello World!"]}')
     const [username, message, translate, chatMessage] = await onceWithCleanup(bot, 'chat', {
       timeout: 20000,
@@ -38,7 +44,6 @@ module.exports = () => {
   })
 
   addTest('test addChatPattern', async (bot) => {
-    await once(bot, 'message') // => starting chat test chatAddPattern
     bot.addChatPattern('theTest', /<.+> Hello World!!!!/, { repeat: false })
     bot.chat('/tellraw @p {"translate":"chat.type.text", "with":["U9G", "Hello World!!!!"]}')
     const [[match]] = await once(bot, 'chat:theTest')
@@ -46,7 +51,6 @@ module.exports = () => {
   })
 
   addTest('test parse', async (bot) => {
-    await once(bot, 'message') // => starting chat test chatAddPattern
     bot.addChatPattern('theTest', /<.+> Hello World(!!!!)/, { repeat: false, parse: true })
     bot.chat('/tellraw @p {"translate":"chat.type.text", "with":["U9G", "Hello World!!!!"]}')
     const [[matches]] = await once(bot, 'chat:theTest')
@@ -54,7 +58,6 @@ module.exports = () => {
   })
 
   addTest('test addChatPatterns', async (bot) => {
-    await once(bot, 'message') // => starting chat test chatAddPattern
     bot.addChatPatternSet('theTest', [/<.+> Hello/, /<.+> World/], { repeat: false })
     bot.chat('/tellraw @p {"translate":"chat.type.text", "with":["U9G", "Hello"]}')
     bot.chat('/tellraw @p {"translate":"chat.type.text", "with":["U9G", "World"]}')
@@ -64,7 +67,6 @@ module.exports = () => {
   })
 
   addTest('test removeChatPattern', async (bot) => {
-    await once(bot, 'message') // => starting chat test removeChatPattern
     bot.addChatPattern('test', /<.+> Hello/)
     bot.removeChatPattern('test')
     let triggered = false
@@ -105,8 +107,8 @@ module.exports = () => {
       }
       bot.on('chat:hello', listener)
       bot.once('message', () => {
-        // wait half a second to make sure we aren't going to react to the msg
-        setTimeout(() => resolve(), 500)
+        // chat patterns run synchronously inside the message handler; a brief tick confirms nothing fires after
+        setTimeout(() => resolve(), 50)
       })
       bot.chat('hello')
     })

@@ -21,16 +21,16 @@ module.exports = () => async (bot) => {
     await onceWithCleanup(bot, 'time', { timeout: 10000 })
     await onceWithCleanup(bot, 'time', { timeout: 10000 })
   }
-  // The reset left the bot on the origin, which never holds a portal.
-  let cooldown = portalCooldown()
-
   // A failed attempt leaves its portal standing until the next reset's fills
   // remove it, and the reset teleports the bot to the origin first. Portals
   // therefore never go at the origin, and stay inside the fill area so the
   // reset removes them.
   const spots = [new Vec3(4, 0, 0), new Vec3(-4, 0, 0), new Vec3(0, 0, 4), new Vec3(0, 0, -4)]
   bot.test.netherAttempts ??= 0
-  const spot = spots[bot.test.netherAttempts++ % spots.length]
+  const attempt = bot.test.netherAttempts++
+  const spot = spots[attempt % spots.length]
+  // Only a retry can still be on portal cooldown from an earlier dimension change.
+  let cooldown = attempt > 0 ? portalCooldown() : Promise.resolve()
   await bot.test.teleport(new Vec3(spot.x, bot.test.groundY, spot.z))
   await cooldown
   // The server sends the arrival teleport with the respawn but update_health, which

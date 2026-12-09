@@ -13,10 +13,12 @@ module.exports = () => async (bot) => {
   } else {
     bot.chat(`/xp 999L ${bot.username}`)
   }
-  await bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.bookshelf.id, 15))
-  await bot.test.setInventorySlot(37, new Item(bot.registry.itemsByName.enchanting_table.id, 1))
-  await bot.test.setInventorySlot(38, new Item(bot.registry.itemsByName.diamond_sword.id, 1))
-  await bot.test.setInventorySlot(39, new Item(lapisId, enchantSlot + 1, lapisData))
+  await Promise.all([
+    bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.bookshelf.id, 15)),
+    bot.test.setInventorySlot(37, new Item(bot.registry.itemsByName.enchanting_table.id, 1)),
+    bot.test.setInventorySlot(38, new Item(bot.registry.itemsByName.diamond_sword.id, 1)),
+    bot.test.setInventorySlot(39, new Item(lapisId, enchantSlot + 1, lapisData))
+  ])
 
   await bot.test.becomeSurvival()
 
@@ -54,7 +56,6 @@ module.exports = () => async (bot) => {
 
   console.log('Table ready')
   await enchantingTable.enchant(enchantSlot)
-  await bot.test.wait(500)
   const result = await enchantingTable.takeTargetItem()
 
   assert.notStrictEqual(result.nbt, undefined)
