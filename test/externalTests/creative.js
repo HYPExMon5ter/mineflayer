@@ -47,9 +47,7 @@ module.exports = () => async (bot) => {
   await bot.creative.clearSlot(SLOT)
   assert.strictEqual(bot.inventory.slots[SLOT], null)
   // clear inventory
-  for (let i = 0; i < 9; i++) {
-    await bot.creative.setInventorySlot(36 + i, new Item(1, 1, 0))
-  }
+  await Promise.all(Array.from({ length: 9 }, (_, i) => bot.creative.setInventorySlot(36 + i, new Item(1, 1, 0))))
   assert.strictEqual(bot.inventory.slots.filter(item => item).length, 9)
   await bot.creative.clearInventory()
   assert.strictEqual(bot.inventory.slots.filter(item => item).length, 0)

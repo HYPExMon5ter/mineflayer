@@ -690,7 +690,7 @@ describe('audit regressions', () => {
 
   it('takes a renamed anvil result only once its decoded name is exactly the final name', async () => {
     // 1.20.1 writes {"text":"tex"}, which contains "text"; 1.12.2 sends names on a plugin channel
-    for (const version of ['1.12.2', '1.16.5', '1.20.1', '26.3']) {
+    await Promise.all(['1.12.2', '1.16.5', '1.20.1', '26.3'].map(async (version) => {
       const fixture = anvilFixture(version, { delays: { 'name:text': 150 } })
       const sword = new fixture.Item(fixture.bot.registry.itemsByName.diamond_sword.id, 1)
       fixture.anvil.updateSlot(30, sword)
@@ -698,7 +698,7 @@ describe('audit regressions', () => {
       await opened.rename(fixture.anvil.slots[30], 'text')
       assert.strictEqual(fixture.taken.customName, fixture.nameOf('text'), version)
       assert.deepStrictEqual(fixture.names.filter(name => name), ['t', 'te', 'tex', 'text'], version)
-    }
+    }))
   })
 
   it('combines with the name the anvil kept from an earlier operation without taking it early', async () => {
@@ -718,7 +718,7 @@ describe('audit regressions', () => {
   })
 
   it('keeps the custom name of a named input that is combined without a name', async () => {
-    for (const version of ['1.12.2', '1.20.1', '1.21.11']) {
+    await Promise.all(['1.12.2', '1.20.1', '1.21.11'].map(async (version) => {
       const fixture = anvilFixture(version, { delays: { input1: 100 } })
       const { bot, Item, anvil } = fixture
       const sword = new Item(bot.registry.itemsByName.diamond_sword.id, 1)
@@ -733,11 +733,11 @@ describe('audit regressions', () => {
       assert.ok(fixture.names.length > 0 && fixture.names.every(name => name === 'Foo'), version)
       assert.strictEqual(fixture.taken.customName, fixture.nameOf('Foo'), version)
       assert.strictEqual(fixture.taken.repairCost, 1, version)
-    }
+    }))
   })
 
   it('removes a custom name when renaming to an empty name', async () => {
-    for (const version of ['1.12.2', '1.20.1', '1.21.11']) {
+    await Promise.all(['1.12.2', '1.20.1', '1.21.11'].map(async (version) => {
       // the window still has the name 'Bar' from an earlier operation
       const fixture = anvilFixture(version, { itemName: 'Bar', delays: { 'name:': 300 } })
       const { bot, Item, anvil } = fixture
@@ -748,7 +748,7 @@ describe('audit regressions', () => {
       await opened.rename(anvil.slots[30], '')
       assert.strictEqual(fixture.names.at(-1), '', version)
       assert.strictEqual(fixture.taken.customName, null, version)
-    }
+    }))
   })
   it('waits for the entity type each boat item spawns', async () => {
     const { Vec3 } = require('vec3')
@@ -849,6 +849,42 @@ describe('audit regressions', () => {
       for (const handle of active) clear(handle)
       global.setTimeout = set
       global.clearTimeout = clear
+    }
+  })
+
+  it('defers post-death teleport position_look reply by 1500 ms by default before 26.3', () => {
+    const { performance } = require('perf_hooks')
+    const timers = require('node:test').mock.timers
+    const origNow = performance.now
+    let now = 1000
+    performance.now = () => now
+    timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10000 })
+    try {
+      const { Vec3 } = require('vec3')
+      const bot = makeBot('1.20.4')
+      bot._client.state = 'play'
+      bot.isAlive = true
+      bot.entity = { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true, effects: {} }
+      bot.blockAt = () => null
+      require('../lib/plugins/physics')(bot, {})
+      bot.emit('login')
+      bot.emit('death')
+      bot._client.emit('position', { x: 1.5, y: 80, z: 1.5, yaw: 0, pitch: 0, flags: 0, teleportId: 1 })
+      // Advance past the physics tick that answers teleport_confirm and schedules the 1500 ms reply.
+      now += 50
+      timers.tick(50)
+      assert.strictEqual(bot.packets.filter(p => p.name === 'teleport_confirm').length, 1)
+      assert.strictEqual(bot.packets.filter(p => p.name === 'position_look').length, 0)
+      now += 1499
+      timers.tick(1499)
+      assert.strictEqual(bot.packets.filter(p => p.name === 'position_look').length, 0)
+      now += 1
+      timers.tick(1)
+      assert.strictEqual(bot.packets.filter(p => p.name === 'position_look').length, 1)
+      bot.emit('end')
+    } finally {
+      timers.reset()
+      performance.now = origNow
     }
   })
 })

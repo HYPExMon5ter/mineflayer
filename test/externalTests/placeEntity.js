@@ -35,16 +35,9 @@ module.exports = (version) => {
   })
 
   addTest('place boat', async (bot) => {
-    async function placeBlocksForTest (blockName) {
-      for (let z = -1; z >= -3; z--) {
-        const y = -1
-        for (let x = -1; x <= 1; x++) {
-          await bot.test.setBlock({ x, y, z, blockName, relative: true })
-        }
-      }
-    }
-
-    await placeBlocksForTest('water')
+    const filled = onceWithCleanup(bot.world, `blockUpdate:${bot.entity.position.floored().offset(0, -1, -2)}`, { timeout: 20000, checkCondition: (oldBlock, newBlock) => newBlock?.name === 'water' })
+    bot.chat('/fill ~-1 ~-1 ~-1 ~1 ~-1 ~-3 water')
+    await filled
     await bot.test.awaitItemReceived(`/give ${bot.username} ${bot.registry.itemsByName.oak_boat ? 'oak_boat' : 'boat'}`)
     const boat = await bot.placeEntity(bot.blockAt(bot.entity.position.offset(0, -1, -2)), new Vec3(0, -1, 0))
     assert(boat !== null)

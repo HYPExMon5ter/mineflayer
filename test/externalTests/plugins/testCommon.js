@@ -21,6 +21,9 @@ function inject (bot, wrap) {
   }
   bot.test.dumpMarker = msg => trace.log(msg)
   bot.once('spawn', () => {
+    // Turn quickly during external tests (matching useChests.js) so block-placing
+    // and container-opening tests do not spend seconds slowly rotating the bot's head.
+    bot.physics.yawSpeed = bot.physics.pitchSpeed = 1e3
     const orig = bot.inventory.updateSlot.bind(bot.inventory)
     bot.inventory.updateSlot = (slot, item) => {
       trace.write('MODEL', 'updateSlot', { slot, item: item ? { name: item.name, count: item.count } : null })
@@ -97,10 +100,13 @@ function inject (bot, wrap) {
   async function resetBlocksToSuperflat () {
     const groundY = 4
     const center = bot.entity.position.floored()
-    for (let y = groundY + 4; y >= groundY - 1; y--) {
-      const realY = y + bot.test.groundY - 4
-      bot.chat(`/fill ~-5 ${realY} ~-5 ~5 ${realY} ~5 ` + layerNames[y])
-    }
+    const realGroundY = bot.test.groundY
+    // Clear all 5 air layers in one fill, restore the grass layer in a second,
+    // and kill any items those fills dropped (e.g. from breaking a bed) in the
+    // same server command batch before awaiting the marker echo.
+    bot.chat(`/fill ~-5 ${realGroundY} ~-5 ~5 ${realGroundY + 4} ~5 air`)
+    bot.chat(`/fill ~-5 ${realGroundY - 1} ~-5 ~5 ${realGroundY - 1} ~5 ${grassName}`)
+    bot.chat(`/kill @e[type=${itemEntityType}]`)
     // The marker echo only proves the fills executed: command feedback is
     // sent immediately while block changes flush at tick end, so the client
     // can still hold pre-fill blocks after the echo.
@@ -122,7 +128,7 @@ function inject (bot, wrap) {
       return null
     }
     const deadline = Date.now() + 5000
-    let resyncAt = Date.now() + 1500
+    let resyncAt = Date.now() + 250
     let stale
     while ((stale = staleBlock()) !== null) {
       if (Date.now() > deadline) throw new Error(`world not reset: ${stale.desc}`)
@@ -133,13 +139,13 @@ function inject (bot, wrap) {
         // force the server to rebroadcast the block either way.
         bot.chat(`/setblock ${stale.pos} bedrock`)
         bot.chat(`/setblock ${stale.pos} ${stale.want}`)
-        resyncAt = Date.now() + 1500
+        resyncAt = Date.now() + 500
       }
       // Corrections arrive as block updates or, past 64 changed blocks per
       // section, as a chunk resend, so wait on whichever comes first.
       await Promise.race([
-        onceWithCleanup(bot.world, 'blockUpdate', { timeout: 500 }),
-        onceWithCleanup(bot.world, 'chunkColumnLoad', { timeout: 500 })
+        onceWithCleanup(bot.world, 'blockUpdate', { timeout: 100 }),
+        onceWithCleanup(bot.world, 'chunkColumnLoad', { timeout: 100 })
       ]).catch(() => {})
     }
   }
@@ -173,13 +179,22 @@ function inject (bot, wrap) {
   // A large change (fishing's water fill) reaches the client as whole-chunk
   // resends without any blockUpdate, so a column load counts as a change too.
   let worldDirty = true
+  let dropsMaybePresent = true
+  let windowUsedSinceReset = false
   bot.on('blockUpdate', () => { worldDirty = true })
   bot.on('chunkColumnLoad', () => { worldDirty = true })
+  bot.on('entitySpawn', (entity) => { if (isDroppedItem(entity)) dropsMaybePresent = true })
+  bot.on('windowOpen', () => { windowUsedSinceReset = true })
+  bot._client.on('open_window', () => { windowUsedSinceReset = true })
+  bot.once('spawn', () => {
+    bot.inventory.on('updateSlot', () => { dropsMaybePresent = true })
+  })
 
   // always leaves you in creative mode
   async function resetState () {
     await becomeCreative()
     bot.creative.startFlying()
+    if (bot.quickBarSlot !== 0) bot.setQuickBarSlot(0)
     // Tests build in the columns around the origin: the bot must be on the
     // origin block's centre, not merely within a block of it.
     const origin = new Vec3(0.5, bot.test.groundY, 0.5)
@@ -187,19 +202,27 @@ function inject (bot, wrap) {
       await teleport(origin)
       await bot.waitForChunksToLoad()
     }
+    const hadWorldDirty = worldDirty
     if (worldDirty) {
       await resetBlocksToSuperflat()
       worldDirty = false
     }
     // After the fills, which drop items themselves: from 1.13, removing one half of a bed breaks the
-    // other, which drops the bed item.
-    await removeAllDrops()
+    // other, which drops the bed item. When resetBlocksToSuperflat() ran, it already issued /kill
+    // in the same command batch, so only wait for any client-visible drops to disappear.
+    if (hadWorldDirty) {
+      await awaitGone(Object.values(bot.entities).filter(isDroppedItem))
+    } else if (dropsMaybePresent || Object.values(bot.entities).some(isDroppedItem)) {
+      await removeAllDrops()
+    }
     // Clear after the fills: they destroy the previous test's containers,
     // and those deferred closes return items into the inventory — the clear's
     // give-retry converges over those late returns.
     if (bot.inventory.slots.some((slot) => slot != null) || bot.inventory.selectedItem) {
       await clearInventory()
     }
+    dropsMaybePresent = false
+    windowUsedSinceReset = false
   }
 
   async function becomeCreative () {
@@ -245,6 +268,27 @@ function inject (bot, wrap) {
   })
 
   async function clearInventory () {
+    // Fast path when no container window was opened since the last reset: there is
+    // no deferred container close to wait for, so a single /clear plus waiting for
+    // every occupied slot to clear (proving the next-tick inventory broadcast flushed)
+    // is sufficient and avoids two extra command roundtrips.
+    const hasItems = () => bot.inventory.slots.some(slot => slot != null) || bot.inventory.selectedItem != null
+    if (!windowUsedSinceReset && hasItems() && !bot.inventory.selectedItem) {
+      const clearDone = clearSuccess()
+      bot.chat('/clear')
+      const [msg] = await clearDone
+      const key = msg.translate ?? msg.json?.extra?.[0]?.translate
+      if (key === 'commands.clear.success' || key === 'commands.clear.success.single') {
+        if (!hasItems()) return
+        const cleared = await onceWithCleanup(bot.inventory, 'updateSlot', {
+          timeout: 600,
+          checkCondition: () => !hasItems()
+        }).then(() => true, () => false)
+        if (cleared) return
+        await waitForServerTick()
+        return
+      }
+    }
     // Clear first and await the server's confirmation. This guarantees all
     // previously sent packets (e.g. a close_window from the last test) have
     // been applied server-side — otherwise /give can land in a container
@@ -258,23 +302,30 @@ function inject (bot, wrap) {
     // drops the update — retry, the close is done by the next attempt.
     // (bot.chat is required: server console /give doesn't send inventory
     // update packets on 1.21.9+.)
+    let stoneSlot = null
     for (let attempt = 0; attempt < 3; attempt++) {
       bot.chat('/give @a stone 1')
       const got = await onceWithCleanup(bot.inventory, 'updateSlot', {
         timeout: 3000,
         checkCondition: (slot, oldItem, newItem) => newItem?.name === 'stone'
-      }).then(() => true, () => false)
+      }).then(([slot]) => { stoneSlot = slot; return true }, () => false)
       if (got) break
       if (attempt === 2) throw new Error('stone never reached the inventory after 3 /give attempts')
     }
     const finalClear = clearSuccess()
+    // Waiting for the stone slot we just received to clear proves the server's
+    // next-tick inventory broadcast has flushed, avoiding extra /time query roundtrips.
+    const stoneCleared = stoneSlot !== null
+      ? onceWithCleanup(bot.inventory, `updateSlot:${stoneSlot}`, {
+        timeout: 1000,
+        checkCondition: (oldItem, newItem) => newItem == null
+      }).then(() => true, () => false)
+      : Promise.resolve(false)
     bot.chat('/clear')
     await finalClear
-    // The server confirms a command while handling it, but sends the emptied slots with the
-    // inventory broadcast of its next tick: a test that set a slot in between saw it cleared under
-    // it. A later command can still run before that tick (26.x runs commands as they arrive), so
-    // wait until the game time has advanced, i.e. a whole tick ran after the clear.
-    await waitForServerTick()
+    if (!(await stoneCleared)) {
+      await waitForServerTick()
+    }
   }
 
   async function gameTime () {
@@ -392,7 +443,7 @@ function inject (bot, wrap) {
       const targetPos = new Vec3(50, bot.test.groundY, 0)
       while (!bot.players[childBotName]?.entity ||
              bot.players[childBotName].entity.position.distanceTo(targetPos) > 5) {
-        await sleep(100)
+        await sleep(25)
       }
       childEntity = bot.players[childBotName].entity
       bot.chat('loaded')
@@ -541,10 +592,12 @@ function inject (bot, wrap) {
     bot.chat('/kill @p')
   }
 
-  // /kill only starts the death animation; until the server removes the
-  // entity about a second later it still blocks placing blocks where it stands
+  // /kill only starts the death animation (~1s before the server removes the entity
+  // and frees its hitbox). Teleporting it out of tracking range first removes it from
+  // the area immediately while /kill still cleans it up server-side.
   async function killEntity (entity) {
     const gone = onceWithCleanup(bot, 'entityGone', { timeout: 5000, checkCondition: (e) => e.id === entity.id })
+    bot.chat(`/tp @e[type=${entity.name}] ~ 200 ~`)
     bot.chat(`/kill @e[type=${entity.name}]`)
     await gone
   }

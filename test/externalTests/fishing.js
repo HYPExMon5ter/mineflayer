@@ -12,10 +12,8 @@ module.exports = () => async (bot) => {
   // into a creative slot, so there the rod must come from a server /give.
   const lure = (bot.supportFeature('fishingBiteDelayMaxTicks') - 100) / 100
   if (bot.supportFeature('enchantmentsComponentIsFlat')) {
-    await bot.test.clearInventory()
     await bot.test.awaitItemReceived(`/give @a minecraft:fishing_rod[minecraft:enchantments={"minecraft:lure":${lure}}] 1`)
   } else if (bot.supportFeature('itemsWithComponents')) {
-    await bot.test.clearInventory()
     await bot.test.awaitItemReceived(`/give @a minecraft:fishing_rod[minecraft:enchantments={levels:{"minecraft:lure":${lure}}}] 1`)
   } else {
     const rod = new Item(bot.registry.itemsByName.fishing_rod.id, 1, 0)

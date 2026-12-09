@@ -5,7 +5,6 @@ const assert = require('assert')
 module.exports = () => async (bot) => {
   if (!bot.registry.isNewerOrEqualTo('26.3')) return
   await bot.test.becomeCreative()
-  await bot.test.clearInventory()
   await bot.test.awaitItemReceived(`/give ${bot.username} minecraft:oak_sign[minecraft:sign_text_front={messages:["Front","","",""]},minecraft:sign_text_back={messages:["Back","","",""],filtered_messages:["Kept","","",""],color:"red",has_glowing_text:true}] 1`)
   // The stack after the sign must still be read from the same packet.
   await bot.test.awaitItemReceived(`/give ${bot.username} minecraft:stone 3`)

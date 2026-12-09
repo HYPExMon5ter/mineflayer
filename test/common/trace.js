@@ -24,17 +24,59 @@ if (!isMainThread) {
     console.error(`trace write failed: ${err.message}`)
   }
   stream.on('error', fail)
-  const bigintSafe = (k, v) => typeof v === 'bigint' ? v.toString() : v
-  // Buffers arrive as plain Uint8Arrays and must still serialize in Buffer's {type,data} form.
-  const rewrap = (o) => {
-    if (o instanceof Uint8Array) return Buffer.from(o.buffer, o.byteOffset, o.byteLength)
-    if (o && typeof o === 'object') for (const k in o) o[k] = rewrap(o[k])
-    return o
+  const BYTE_STR = Array.from({ length: 256 }, (_, i) => String(i))
+  const BYTE_COMMA = Array.from({ length: 256 }, (_, i) => `,${i}`)
+  // Serialize Uint8Arrays/Buffers directly into Buffer's {"type":"Buffer","data":[...]} JSON
+  // without allocating an N-element JS array or invoking a JSON.stringify replacer per byte.
+  const stringifyBuffer = (buf) => {
+    const len = buf.length
+    if (len === 0) return '{"type":"Buffer","data":[]}'
+    const parts = ['{"type":"Buffer","data":[', BYTE_STR[buf[0]]]
+    const CHUNK = 4096
+    for (let i = 1; i < len; i += CHUNK) {
+      const end = Math.min(i + CHUNK, len)
+      let s = ''
+      for (let j = i; j < end; j++) s += BYTE_COMMA[buf[j]]
+      parts.push(s)
+    }
+    parts.push(']}')
+    return parts.join('')
+  }
+  const stringify = (value) => {
+    if (value === null) return 'null'
+    const t = typeof value
+    if (t === 'string') return JSON.stringify(value)
+    if (t === 'number') return Number.isFinite(value) ? String(value) : 'null'
+    if (t === 'boolean') return value ? 'true' : 'false'
+    if (t === 'bigint') return `"${value.toString()}"`
+    if (t !== 'object') return undefined
+    if (value instanceof Uint8Array) return stringifyBuffer(value)
+    if (typeof value.toJSON === 'function') return stringify(value.toJSON())
+    if (Array.isArray(value)) {
+      let out = '['
+      for (let i = 0; i < value.length; i++) {
+        if (i > 0) out += ','
+        const item = stringify(value[i])
+        out += item === undefined ? 'null' : item
+      }
+      return out + ']'
+    }
+    let out = '{'
+    let first = true
+    for (const k in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, k)) continue
+      const item = stringify(value[k])
+      if (item === undefined) continue
+      if (!first) out += ','
+      first = false
+      out += JSON.stringify(k) + ':' + item
+    }
+    return out + '}'
   }
   parentPort.on('message', (record) => {
     if (Atomics.load(pending, 1)) return
     try {
-      stream.write(`${JSON.stringify(rewrap(record), bigintSafe)}\n`, () => {
+      stream.write(`${stringify(record)}\n`, () => {
         Atomics.sub(pending, 0, 1)
         Atomics.notify(pending, 0)
       })

@@ -52,8 +52,10 @@ module.exports = () => {
   addTest('combine two items', async (b, renameCost, renameName, Item, bot, makeBook, makeItem) => { // combine two items
     await bot.test.becomeCreative()
     // get items
-    await bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.diamond_sword.id, 1))
-    await bot.test.setInventorySlot(37, makeBook([{ name: 'sharpness', lvl: 5 }]))
+    await Promise.all([
+      bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.diamond_sword.id, 1)),
+      bot.test.setInventorySlot(37, makeBook([{ name: 'sharpness', lvl: 5 }]))
+    ])
     await bot.test.becomeSurvival()
 
     const anvil = await bot.openAnvil(b)
@@ -67,16 +69,16 @@ module.exports = () => {
     assert.strictEqual(anvil.slots[3].repairCost, 1)
     assert.deepStrictEqual(byName(anvil.slots[3].enchants), byName([{ name: 'sharpness', lvl: 5 }]))
     await anvil.close()
-    await bot.test.wait(1000)
   })
 
   addTest('combine with nbt selection two items', async (b, renameCost, renameName, Item, bot, makeBook, makeItem) => { // combining two items in inventory, but there are three items, so this is more a test of using nbt when picking the item in inventory
-    bot.chat(`/clear ${bot.username}`)
     await bot.test.becomeCreative()
 
-    await bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.diamond_sword.id, 1))
-    await bot.test.setInventorySlot(37, makeItem({ type: bot.registry.itemsByName.diamond_sword.id, enchants: [{ name: 'sharpness', lvl: 5 }] }))
-    await bot.test.setInventorySlot(38, makeBook([{ name: 'unbreaking', lvl: 3 }]))
+    await Promise.all([
+      bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.diamond_sword.id, 1)),
+      bot.test.setInventorySlot(37, makeItem({ type: bot.registry.itemsByName.diamond_sword.id, enchants: [{ name: 'sharpness', lvl: 5 }] })),
+      bot.test.setInventorySlot(38, makeBook([{ name: 'unbreaking', lvl: 3 }]))
+    ])
 
     await bot.test.becomeSurvival()
 
@@ -91,11 +93,9 @@ module.exports = () => {
     assert.strictEqual(anvil.slots[3].repairCost, 1)
     assert.deepStrictEqual(byName(anvil.slots[3].enchants), byName([{ name: 'sharpness', lvl: 5 }, { name: 'unbreaking', lvl: 3 }]))
     await anvil.close()
-    await bot.test.wait(1000)
   })
 
   addTest('using anvil.rename', async (b, renameCost, renameName, Item, bot, makeBook, makeItem) => { // using anvil.rename
-    bot.chat(`/clear ${bot.username}`)
     await bot.test.becomeCreative()
 
     await bot.test.setInventorySlot(36, makeItem({ type: bot.registry.itemsByName.diamond_sword.id }))
@@ -111,16 +111,16 @@ module.exports = () => {
     assert.strictEqual(anvil.slots[3].repairCost, renameCost())
     assert.deepStrictEqual(anvil.slots[3].customName, renameName('hello'))
     await anvil.close()
-    await bot.test.wait(1000)
   })
 
   addTest('two item + rename', async (b, renameCost, renameName, Item, bot, makeBook, makeItem) => { // test 2 + a rename
-    bot.chat(`/clear ${bot.username}`)
     await bot.test.becomeCreative()
 
-    await bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.diamond_sword.id, 1))
-    await bot.test.setInventorySlot(37, makeItem({ type: bot.registry.itemsByName.diamond_sword.id, enchants: [{ name: 'sharpness', lvl: 5 }] }))
-    await bot.test.setInventorySlot(38, makeBook([{ name: 'unbreaking', lvl: 3 }]))
+    await Promise.all([
+      bot.test.setInventorySlot(36, new Item(bot.registry.itemsByName.diamond_sword.id, 1)),
+      bot.test.setInventorySlot(37, makeItem({ type: bot.registry.itemsByName.diamond_sword.id, enchants: [{ name: 'sharpness', lvl: 5 }] })),
+      bot.test.setInventorySlot(38, makeBook([{ name: 'unbreaking', lvl: 3 }]))
+    ])
 
     await bot.test.becomeSurvival()
 
@@ -136,7 +136,6 @@ module.exports = () => {
     assert.deepStrictEqual(byName(anvil.slots[3].enchants), byName([{ name: 'sharpness', lvl: 5 }, { name: 'unbreaking', lvl: 3 }]))
     assert.strictEqual(anvil.slots[3].customName, renameName('lol'))
     await anvil.close()
-    await bot.test.wait(1000)
   })
 
   return tests

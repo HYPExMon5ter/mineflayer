@@ -59,20 +59,50 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
     let bot
     let server
     let PORT
+    // Shorten fixed wall-clock timers in the mock-server suite while keeping the exact
+    // state-machine behavior; unit tests in auditRegressionTest.js pin the real defaults
+    // (1500 ms respawn reply delay and 3000 ms player_loaded fallback) with mock timers.
+    const RESPAWN_DELAY_MS = 140
+    const RESPAWN_OUTLIVE_MS = 230
+    const FALLBACK_MS = 220
     beforeEach(async function () {
       // Listen on a port the system picks: a port found free and released first can be taken by
       // another suite's bot or server before this one binds it, when many suites run at once.
+      // Bind 127.0.0.1 explicitly (avoiding localhost IPv6->IPv4 fallback on Windows), disable
+      // per-connection ProtoDef AJV schema validation, and enable TCP_NODELAY.
       server = mc.createServer({
         'online-mode': false,
         version: supportedVersion,
-        port: 0
+        port: 0,
+        host: '127.0.0.1',
+        validateChannelProtocol: false
       })
+      server.on('connection', client => client.socket?.setNoDelay(true))
+      // On pre-1.20.2 (no configuration phase), fast loopback handshakes can emit
+      // playerJoin before Mocha enters the test body and registers server.on('playerJoin').
+      let earlyJoinedClient = null
+      server.once('playerJoin', client => {
+        if (server.listenerCount('playerJoin') === 0) earlyJoinedClient = client
+      })
+      const origServerOn = server.on.bind(server)
+      server.on = function (event, listener) {
+        if (event === 'playerJoin' && earlyJoinedClient) {
+          const client = earlyJoinedClient
+          earlyJoinedClient = null
+          setImmediate(() => listener(client))
+          return server
+        }
+        return origServerOn(event, listener)
+      }
       await once(server, 'listening')
       PORT = server.socketServer.address().port
       bot = mineflayer.createBot({
         username: 'player',
         version: supportedVersion,
-        port: PORT
+        port: PORT,
+        host: '127.0.0.1',
+        respawnReplyDelayMs: RESPAWN_DELAY_MS,
+        playerLoadedFallbackMs: FALLBACK_MS
       })
       bot.test = {}
 
@@ -567,7 +597,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             }
             if (fail > 1) assert.fail('position packet sent')
           })
-          await sleep(2000)
+          await sleep(200)
           done()
         })
       })
@@ -579,12 +609,13 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         })
         server.on('playerJoin', async (client) => {
           try {
-            await client.write('login', bot.test.generateLoginPacket())
+            client.write('login', bot.test.generateLoginPacket())
             const chunk = bot.test.buildChunk()
             chunk.setBlockType(pos, goldId)
-            await client.write('map_chunk', generateChunkPacket(chunk))
+            const chunkLoaded = once(bot, 'chunkColumnLoad')
+            client.write('map_chunk', generateChunkPacket(chunk))
 
-            await once(bot, 'chunkColumnLoad')
+            await chunkLoaded
 
             // 1.21.2+ teleports carry a velocity with its own relative flags (dx, dy, dz)
             const hasVelocity = bot.registry.version['>=']('1.21.3')
@@ -672,18 +703,18 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           })
           try {
             await once(bot, 'physicsTick')
-            await sleep(300)
-            // No physics tick can run during the stall (30 ticks' worth).
-            const stallUntil = Date.now() + 1500
+            await bot.waitForTicks(1)
+            // No physics tick can run during the stall (9 ticks' worth).
+            const stallUntil = Date.now() + 450
             while (Date.now() < stallUntil) { /* busy wait */ }
             let ticks = 0
             const count = () => ticks++
             bot.on('physicsTick', count)
-            await sleep(500)
+            await sleep(250)
             bot.off('physicsTick', count)
-            // 10 ticks at 20 tps plus one burst of at most maxCatchupTicks (4).
-            assert.ok(ticks <= 18, `${ticks} physics ticks in the 500 ms after a 1.5 s stall`)
-            assert.ok(ticks >= 8, `only ${ticks} physics ticks in 500 ms`)
+            // 5 ticks at 20 tps plus one burst of at most maxCatchupTicks (4).
+            assert.ok(ticks <= 11, `${ticks} physics ticks in the 250 ms after a 450 ms stall`)
+            assert.ok(ticks >= 3, `only ${ticks} physics ticks in 250 ms`)
             done()
           } catch (err) {
             done(err)
@@ -707,11 +738,12 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         })
         server.on('playerJoin', async (client) => {
           try {
-            await client.write('login', bot.test.generateLoginPacket())
+            client.write('login', bot.test.generateLoginPacket())
             const chunk = bot.test.buildChunk()
             chunk.setBlockType(pos, goldId)
-            await client.write('map_chunk', generateChunkPacket(chunk))
-            await once(bot, 'chunkColumnLoad')
+            const chunkLoaded = once(bot, 'chunkColumnLoad')
+            client.write('map_chunk', generateChunkPacket(chunk))
+            await chunkLoaded
             const replies = []
             client.on('packet', (data, meta) => {
               if (meta.name === 'position_look') replies.push([data.x, data.y, data.z])
@@ -722,10 +754,10 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
 
             bot.emit('death')
             await client.write('position', teleport(1, 3.5, 80, 3.5))
-            await sleep(100)
+            await sleep(60)
             await client.write('position', teleport(2, 1.5, 66, 1.5))
-            // Outlive the 1.5 s reply delay.
-            await sleep(1700)
+            // Outlive the respawn reply delay.
+            await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
 
             const expected = registry.version['>=']('26.3')
               ? [[3.5, 80, 3.5], [1.5, 66, 1.5]]
@@ -756,11 +788,12 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           ? [[3.5, 80, 3.5], [1.5, 66, 1.5]]
           : [[1.5, 66, 1.5]]
         async function joinAndDie (client) {
-          await client.write('login', bot.test.generateLoginPacket())
+          client.write('login', bot.test.generateLoginPacket())
           const chunk = bot.test.buildChunk()
           chunk.setBlockType(pos, goldId)
-          await client.write('map_chunk', generateChunkPacket(chunk))
-          await once(bot, 'chunkColumnLoad')
+          const chunkLoaded = once(bot, 'chunkColumnLoad')
+          client.write('map_chunk', generateChunkPacket(chunk))
+          await chunkLoaded
           // Received by the server, the reply has been sent and its forcedMove emitted.
           const answered = once(client, 'position_look')
           await client.write('position', teleport(0, 1.5, 80, 1.5))
@@ -789,8 +822,8 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               let confirmed = false
               bot._afterTeleportsConfirmed(() => { confirmed = true })
               assert.ok(confirmed, 'a superseded deferred reply still holds back actions waiting for teleport confirmations')
-              // Outlive the 1.5 s reply delay.
-              await sleep(1700)
+              // Outlive the respawn reply delay.
+              await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
               assert.deepStrictEqual(replies, expected(), `teleport replies: ${JSON.stringify(replies)}`)
               assert.strictEqual(forcedMoves, expected().length, `${forcedMoves} forcedMove events`)
               done()
@@ -813,7 +846,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               let confirmed = false
               bot._afterTeleportsConfirmed(() => { confirmed = true })
               assert.ok(confirmed, 'a login leaves teleport confirmations owed to the previous session')
-              await sleep(1700)
+              await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
               assert.deepStrictEqual(replies, [], `teleport replies: ${JSON.stringify(replies)}`)
               assert.strictEqual(forcedMoves, 0, `${forcedMoves} forcedMove events`)
               done()
@@ -837,8 +870,9 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
                 forcedMoves = 0
                 replies.length = 0
               } else {
+                const confirmed = bot.supportFeature('teleportUsesOwnPacket') ? onceWithCleanup(client, 'teleport_confirm', { checkCondition: data => data.teleportId === 1 }) : sleep(70)
                 bot._client.emit('position', teleport(1, 3.5, 80, 3.5))
-                await sleep(200) // the tick that defers the reply
+                await confirmed // the tick that defers the reply
               }
               const relogged = once(bot, 'login')
               await client.write('login', bot.test.generateLoginPacket())
@@ -846,7 +880,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               let confirmed = false
               bot._afterTeleportsConfirmed(() => { confirmed = true })
               assert.ok(confirmed, 'a login leaves the deferred reply owed')
-              await sleep(1700)
+              await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
               assert.deepStrictEqual(replies, [], `teleport replies: ${JSON.stringify(replies)}`)
               assert.strictEqual(forcedMoves, 0, `${forcedMoves} forcedMove events`)
               done()
@@ -873,8 +907,9 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
                 forcedMoves = 0
                 replies.length = 0
               } else {
+                const confirmed = bot.supportFeature('teleportUsesOwnPacket') ? onceWithCleanup(client, 'teleport_confirm', { checkCondition: data => data.teleportId === 1 }) : sleep(70)
                 bot._client.emit('position', teleport(1, 3.5, 80, 3.5))
-                await sleep(200) // the tick that defers the reply
+                await confirmed // the tick that defers the reply
               }
               // A dimension change: the deferred reply answers a teleport in the world just left.
               const respawnedAgain = once(bot, 'respawn')
@@ -883,7 +918,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               let confirmed = false
               bot._afterTeleportsConfirmed(() => { confirmed = true })
               assert.ok(confirmed, 'a respawn leaves the deferred reply owed')
-              await sleep(1700)
+              await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
               assert.deepStrictEqual(replies, [], `teleport replies: ${JSON.stringify(replies)}`)
               assert.strictEqual(forcedMoves, 0, `${forcedMoves} forcedMove events`)
               // The new world's position is answered at once and moves the bot.
@@ -900,7 +935,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         })
       })
       it('gravity + land on solid block + jump', (done) => {
-        let y = 80
+        let y = 68
         let landed = false
         bot.on('move', () => {
           if (landed) return
@@ -924,7 +959,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           client.write('map_chunk', generateChunkPacket(chunk))
           client.write('position', {
             x: 1.5,
-            y: 80,
+            y: 68,
             z: 1.5,
             dx: 0,
             dy: 0,
@@ -951,11 +986,12 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         }
         server.on('playerJoin', async (client) => {
           try {
-            await client.write('login', bot.test.generateLoginPacket())
+            client.write('login', bot.test.generateLoginPacket())
             const chunk = bot.test.buildChunk()
             chunk.setBlockType(pos, goldId)
-            await client.write('map_chunk', generateChunkPacket(chunk))
-            await once(bot, 'chunkColumnLoad')
+            const chunkLoaded = once(bot, 'chunkColumnLoad')
+            client.write('map_chunk', generateChunkPacket(chunk))
+            await chunkLoaded
             const confirms = []
             client.on('packet', (data, meta) => {
               if (meta.name === 'teleport_confirm') confirms.push(data)
@@ -1051,11 +1087,12 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             return originalWrite(name, params)
           }
 
-          await client.write('login', bot.test.generateLoginPacket())
+          client.write('login', bot.test.generateLoginPacket())
           const chunk = bot.test.buildChunk()
           chunk.setBlockType(pos, goldId)
-          await client.write('map_chunk', generateChunkPacket(chunk))
-          await once(bot, 'chunkColumnLoad')
+          const chunkLoaded = once(bot, 'chunkColumnLoad')
+          client.write('map_chunk', generateChunkPacket(chunk))
+          await chunkLoaded
           // The initial position enables physics and movement packets
           const p1 = once(bot, 'forcedMove')
           await client.write('position', positionPacket)
@@ -1064,7 +1101,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           // Wait until the in-flight teleport response has been sent so it is
           // not miscounted, then have the proxy pull the client back into the
           // configuration phase.
-          await sleep(100)
+          await bot.waitForTicks(1)
           client.once('configuration_acknowledged', () => { client.state = 'configuration' })
           await client.write('start_configuration', {})
           // Confirm the client state actually flipped before observing.
@@ -1072,7 +1109,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             await once(bot._client, 'state')
           }
           phase = 'configuration'
-          await sleep(500)
+          await sleep(200)
           phase = 'play'
 
           assert.strictEqual(movementDuringConfig, 0,
@@ -1113,11 +1150,12 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               return originalWrite(name, params)
             }
 
-            await client.write('login', bot.test.generateLoginPacket())
+            client.write('login', bot.test.generateLoginPacket())
             const chunk = bot.test.buildChunk()
             chunk.setBlockType(pos, goldId)
-            await client.write('map_chunk', generateChunkPacket(chunk))
-            await once(bot, 'chunkColumnLoad')
+            const chunkLoaded = once(bot, 'chunkColumnLoad')
+            client.write('map_chunk', generateChunkPacket(chunk))
+            await chunkLoaded
             const p1 = once(bot, 'forcedMove')
             await client.write('position', positionPacket)
             await p1
@@ -1161,8 +1199,8 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             if (bot._client.state !== 'configuration') {
               await once(bot._client, 'state')
             }
-            // Outlive the 1.5 s reply delay.
-            await sleep(1700)
+            // Outlive the respawn reply delay.
+            await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
 
             assert.deepStrictEqual(sent, [], `movement packets written after the transfer began: ${sent.join(', ')}`)
             assert.strictEqual(forcedMoves, 0, `${forcedMoves} forcedMove events after the transfer began`)
@@ -1227,7 +1265,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           client.write('login', bot.test.generateLoginPacket())
           client.write('position', basePosition())
           let ticks = 0
-          client.on('tick_end', () => { if (++ticks === 5) done() })
+          client.on('tick_end', () => { if (++ticks === 3) done() })
         })
       })
     })
@@ -1403,7 +1441,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             await once(bot, 'forcedMove')
 
             // Falling takes a few ticks to leave the teleport height.
-            await bot.waitForTicks(4)
+            await bot.waitForTicks(2)
 
             const seen = []
             client.on('packet', (data, meta) => seen.push({ name: meta.name, data }))
@@ -1423,7 +1461,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             assert.strictEqual(pong.id, 123)
             assert.ok(pongedAt - pingedAt <= 200, `pong took ${pongedAt - pingedAt} ms`)
 
-            await sleep(100)
+            await bot.waitForTicks(1)
             const pongs = seen.filter(p => p.name === 'pong')
             assert.strictEqual(pongs.length, 1, 'each ping is answered exactly once')
             const pongIndex = seen.indexOf(pongs[0])
@@ -1460,7 +1498,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             const pongedAt = Date.now()
             assert.strictEqual(pong.id, 123)
             assert.ok(pongedAt - pingedAt <= 200, `pong took ${pongedAt - pingedAt} ms`)
-            await sleep(100)
+            await sleep(60)
             assert.strictEqual(pongs.length, 1, 'each ping is answered exactly once')
             done()
           } catch (err) {
@@ -1484,7 +1522,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               assert.strictEqual(bot.currentWindow, null)
               return bot.closeWindow(bot.currentWindow)
             })
-            .then(() => sleep(100))
+            .then(() => sleep(40))
             .then(() => {
               assert.deepStrictEqual(sent, [])
               assert.strictEqual(closes, 0)
@@ -1508,7 +1546,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           client.write('login', bot.test.generateLoginPacket())
           loggedIn
             .then(() => bot.closeWindow(bot.inventory))
-            .then(() => sleep(100))
+            .then(() => sleep(40))
             .then(() => {
               if (bot.supportFeature('stateIdUsed')) {
                 assert.strictEqual(clicks.length, 0)
@@ -2710,24 +2748,22 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         const stoneItem = new Item(stoneId, 1)
         const notchItem = Item.toNotch(stoneItem)
 
-        server.on('playerJoin', (client) => {
+        server.on('playerJoin', async (client) => {
+          const applied = once(bot._client, 'held_item_slot')
           client.write('login', bot.test.generateLoginPacket())
           client.write('held_item_slot', { slot: QUICK_BAR_SLOT })
+          await applied
 
-          // Wait for the held_item_slot to be processed, then listen for the
-          // heldItemChanged triggered by the set_slot update to the held slot
-          setTimeout(() => {
-            bot.once('heldItemChanged', (newItem) => {
-              assert.ok(newItem, 'heldItemChanged should provide the new item')
-              assert.strictEqual(newItem.type, stoneId)
-              done()
-            })
-            client.write('set_slot', {
-              windowId: 0,
-              slot: HOTBAR_START + QUICK_BAR_SLOT,
-              item: notchItem
-            })
-          }, 100)
+          bot.once('heldItemChanged', (newItem) => {
+            assert.ok(newItem, 'heldItemChanged should provide the new item')
+            assert.strictEqual(newItem.type, stoneId)
+            done()
+          })
+          client.write('set_slot', {
+            windowId: 0,
+            slot: HOTBAR_START + QUICK_BAR_SLOT,
+            item: notchItem
+          })
         })
       })
 
@@ -2737,23 +2773,23 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         const stoneId = registry.itemsByName.stone.id
         const stoneItem = new Item(stoneId, 1)
 
-        server.on('playerJoin', (client) => {
+        server.on('playerJoin', async (client) => {
+          const applied = once(bot._client, 'held_item_slot')
           client.write('login', bot.test.generateLoginPacket())
           client.write('held_item_slot', { slot: QUICK_BAR_SLOT })
+          await applied
 
-          setTimeout(() => {
-            bot.once('heldItemChanged', (newItem) => {
-              assert.ok(newItem, 'heldItemChanged should provide the new item')
-              assert.strictEqual(newItem.type, stoneId)
-              done()
-            })
-            // Directly call updateSlot on the inventory to simulate
-            // the set_player_inventory code path
-            bot.inventory.updateSlot(
-              QUICK_BAR_SLOT + bot.inventory.hotbarStart,
-              stoneItem
-            )
-          }, 100)
+          bot.once('heldItemChanged', (newItem) => {
+            assert.ok(newItem, 'heldItemChanged should provide the new item')
+            assert.strictEqual(newItem.type, stoneId)
+            done()
+          })
+          // Directly call updateSlot on the inventory to simulate
+          // the set_player_inventory code path
+          bot.inventory.updateSlot(
+            QUICK_BAR_SLOT + bot.inventory.hotbarStart,
+            stoneItem
+          )
         })
       })
     })
@@ -2771,13 +2807,16 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         server.on('playerJoin', async (client) => {
           try {
             const sent = collectHeldItemSlots(client)
+            const applied = once(bot._client, 'held_item_slot')
             client.write('login', bot.test.generateLoginPacket())
             client.write('held_item_slot', { slot: 0 })
-            await sleep(300)
+            await applied
+            await sleep(50)
             assert.strictEqual(bot.quickBarSlot, 0)
             assert.deepStrictEqual(sent, [])
+            const echoed = once(client, 'held_item_slot')
             bot.setQuickBarSlot(3)
-            await sleep(300)
+            await echoed
             assert.deepStrictEqual(sent, [3])
             done()
           } catch (err) {
@@ -2792,24 +2831,29 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             const sent = collectHeldItemSlots(client)
             const changes = []
             bot.on('heldItemChanged', () => changes.push(bot.quickBarSlot))
+            let echoed = once(client, 'held_item_slot')
             client.write('login', bot.test.generateLoginPacket())
             client.write('held_item_slot', { slot: 3 })
-            await sleep(300)
+            await echoed
             assert.strictEqual(bot.quickBarSlot, 3)
             assert.deepStrictEqual(sent, [3])
             assert.deepStrictEqual(changes, [3])
+            const dupApplied = once(bot._client, 'held_item_slot')
             client.write('held_item_slot', { slot: 3 })
+            await dupApplied
             bot.setQuickBarSlot(3)
-            await sleep(300)
+            await sleep(50)
             assert.deepStrictEqual(sent, [3])
             assert.deepStrictEqual(changes, [3])
+            echoed = once(client, 'held_item_slot')
             client.write('login', bot.test.generateLoginPacket())
             client.write('held_item_slot', { slot: 3 })
-            await sleep(300)
+            await echoed
             assert.deepStrictEqual(sent, [3, 3])
             assert.deepStrictEqual(changes, [3])
+            echoed = once(client, 'held_item_slot')
             client.write('held_item_slot', { slot: 0 })
-            await sleep(300)
+            await echoed
             assert.strictEqual(bot.quickBarSlot, 0)
             assert.deepStrictEqual(sent, [3, 3, 0])
             assert.deepStrictEqual(changes, [3, 0])
@@ -3077,7 +3121,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           setTimeout(() => {
             chunkSent = true
             client.write('map_chunk', generateChunkPacket(bot.test.buildChunk()))
-          }, 300)
+          }, 60)
         })
       })
       it('sends player_loaded and spawns only once when respawning before the terrain arrives on 1.21.4+', function (done) {
@@ -3117,9 +3161,9 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
                 assert.strictEqual(count, 1, `player_loaded sent ${count} time(s) after a respawn-before-terrain`)
                 assert.strictEqual(spawns, 1, `spawn emitted ${spawns} time(s) after a respawn-before-terrain`)
                 done()
-              }, 250)
-            }, 100)
-          }, 100)
+              }, 120)
+            }, 60)
+          }, 60)
         })
       })
     })
@@ -3278,7 +3322,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             client.once('configuration_acknowledged', () => { client.state = 'configuration' })
             client.write('start_configuration', {})
             if (bot._client.state !== 'configuration') await once(bot._client, 'state')
-            await sleep(200)
+            await sleep(100)
             assert.strictEqual(spawns, 0)
             assert.deepStrictEqual(seen, [])
             done()
@@ -3320,8 +3364,8 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               ? [confirmed(0), ...loaded(), confirmed(1), confirmed(2), ...loaded(), 'block_place']
               : [confirmed(0), confirmed(2), 'block_place']
             assert.deepStrictEqual(seen, expected)
-            // Outlive the 1.5 s reply delay. 26.3 answers each teleport on its own tick, never deferred.
-            await sleep(1700)
+            // Outlive the respawn reply delay. 26.3 answers each teleport on its own tick, never deferred.
+            await sleep(registry.version['>=']('26.3') ? 100 : RESPAWN_OUTLIVE_MS)
             assert.deepStrictEqual(replyHeights, registry.version['>=']('26.3') ? [66, 80, 66] : [66, 66], 'position_look heights')
             done()
           } catch (err) { done(err) }
@@ -3409,12 +3453,12 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               client.write('position', facingChest(0))
               client.write('map_chunk', chestChunk())
               client.write('update_health', healthy)
-              await sleep(2000)
-              // A teleport into another missing column does not restart the 60-tick fallback.
+              await sleep(Math.floor(FALLBACK_MS / 2))
+              // A teleport into another missing column does not restart the fallback deadline.
               client.write('position', facingChest(2, 200))
               await spawned
               await loadedSent
-              assert.ok(waited >= 2500 && waited < 4000, `spawn announced ${waited} ms after the wait began; the fallback is 3000 ms`)
+              assert.ok(waited >= FALLBACK_MS - 60 && waited < FALLBACK_MS * 2, `spawn announced ${waited} ms after the wait began; the fallback is ${FALLBACK_MS} ms`)
               assert.strictEqual(bot.blockAt(bot.entity.position), null)
               const expected = [confirmed(0), confirmed(1), confirmed(2), 'player_loaded']
               assert.deepStrictEqual(seen, expected)
@@ -3423,7 +3467,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               const columnLoaded = once(bot, 'chunkColumnLoad')
               client.write('map_chunk', chestChunk(200))
               await columnLoaded
-              await sleep(100)
+              await sleep(40)
               assert.strictEqual(spawns, 0, 'the column arriving after the fallback announced spawn again')
               assert.deepStrictEqual(seen, expected)
               done()
@@ -3456,7 +3500,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               const columnLoaded = once(bot, 'chunkColumnLoad')
               client.write('map_chunk', chestChunk(100))
               await columnLoaded
-              await sleep(100)
+              await sleep(40)
               assert.strictEqual(spawns, 1)
               assert.deepStrictEqual(seen, [confirmed(0), confirmed(1), confirmed(2), 'player_loaded'])
               done()
@@ -3695,8 +3739,10 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) chunk.setBlockType(vec3(x, 64, z), stoneId)
         chunk.setBlockType(blockPos, stoneId)
         let sent = null
+        let blockPlaceReceived
         await new Promise(resolve => {
           server.on('playerJoin', async (client) => {
+            const moved = once(bot, 'forcedMove')
             client.write('login', bot.test.generateLoginPacket())
             client.write('map_chunk', generateChunkPacket(chunk))
             client.write('position', {
@@ -3711,15 +3757,17 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
               flags: bot.registry.version['>=']('1.21.3') ? {} : 0,
               teleportId: 0
             })
-            client.on('packet', (data, meta) => { if (meta.name === 'block_place') sent = data })
-            await sleep(400)
+            blockPlaceReceived = once(client, 'block_place').then(([data]) => { sent = data })
+            await moved
             resolve()
           })
         })
 
+        // Turn quickly; this test asserts the target aim point, not turn rate.
+        bot.physics.yawSpeed = bot.physics.pitchSpeed = 1e3
         // the south face, the one an eye at z = 4.5 can see
         await bot.activateBlock(bot.blockAt(blockPos), vec3(0, 0, 1))
-        await sleep(200)
+        await blockPlaceReceived
         assert.ok(sent, 'no block_place packet')
 
         const eye = bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
@@ -3749,6 +3797,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         const testYaw = 1.5
         const testPitch = -0.3
         server.on('playerJoin', async (client) => {
+          const moved = once(bot, 'forcedMove')
           await client.write('login', bot.test.generateLoginPacket())
           await client.write('position', {
             x: 0,
@@ -3776,7 +3825,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
             }
           })
 
-          await sleep(100)
+          await moved
           bot.entity.yaw = testYaw
           bot.entity.pitch = testPitch
           bot.quickBarSlot = 0
