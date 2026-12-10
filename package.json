@@ -15,6 +15,9 @@
   "scripts": {
     "mocha_test": "mocha --reporter ./test/common/durationsReporter.js --exit",
     "test": "bun run --parallel --no-exit-on-error lint test:unit test:types && node test/run-versions.js",
+    "test:fast": "bun run --parallel --no-exit-on-error lint test:unit test:types && node test/run-versions.js --suite internal",
+    "test:anchors": "node test/run-versions.js --suite external 1.8.8 1.12.2 1.16.5 1.20.4 1.21.4 26.3 26.4",
+    "test:full": "bun run --parallel --no-exit-on-error lint test:unit test:types && node test/run-versions.js",
     "test:unit": "node test/run-unit.js",
     "test:types": "bun check",
     "test:versions": "node test/run-versions.js",

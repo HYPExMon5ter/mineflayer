@@ -1,44 +1,62 @@
-// Runs the internal and external (vanilla server) suites of every tested version, one mocha
-// process per suite and version, in parallel. The internal suites mostly wait on timers, so
-// more of them run at once than there are CPUs; the external suites each start a vanilla
-// server, so --jobs limits them.
+// Runs the internal and external (vanilla server) suites of every tested version in parallel,
+// newest version first: its suites take the longest, so none is left running alone at the end.
+// The internal suites share a pool of long-lived processes (internalWorker.js); each external
+// suite is a mocha process of its own, with a vanilla server, and starts when there is memory
+// for it.
 // The internal suites run first, on their own: their timing tests failed under the CPU load
 // of several vanilla servers booting at once.
 //
 // usage: node test/run-versions.js [options] [version...] [-- mocha options]
 //   --suite internal|external  run only that suite (default: both)
-//   --jobs N                   external suites (vanilla servers) at once (default: one per 3 CPUs
-//                              and 1.5 GB of free memory)
+//   --jobs N                   most external suites (vanilla servers) at once (default: two per
+//                              3 CPUs, up to 14); fewer run while memory is short
 //   --shards auto|N            split each external version across N isolated servers (default: auto,
 //                              up to 4 shards when fewer versions than --jobs are requested)
-//   --internal-jobs N          internal suites at once (default: 1.25 per CPU)
+//   --internal-jobs N          internal suites at once (default: one per CPU)
+//   --no-pool                  run each internal suite in a process of its own
 //   --logs DIR                 where logs, durations and traces go (default test-results)
-//   --keep-traces              keep the packet traces of passing external suites too
+//   --keep-traces              keep the full packet traces of passing external suites too
 // Versions default to MC_VERSION, else every tested version.
 //
 // Each suite writes <logs>/<suite>-<version>.log and durations-<suite>-<version>.json; an
-// external suite also writes trace-<version>.jsonl, deleted when it passes (traces run to
-// ~100 MB per version). A failing suite's mocha report is printed at the end.
+// external suite also writes trace-<version>.jsonl, deleted when it passes (full traces run to
+// ~100 MB per version, so by default TRACE_MODE=ring only keeps the latest packets). The run
+// writes <logs>/benchmark-summary.json. A failing suite's mocha report is printed at the end.
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { spawn } = require('child_process')
+const { fork, spawn } = require('child_process')
 const { parseArgs } = require('util')
+const { testedVersions } = require('../lib/version')
 
 const SUITES = ['internal', 'external']
 
+// Free memory, in MB, that starting external suites leaves to everything else.
+const MEMORY_FLOOR_MB = 2048
+const freeMemoryMb = () => os.freemem() / 2 ** 20
+
+// Memory, in MB, an external suite's server takes, by the age of its version.
+function estimateServerMb (version) {
+  if (process.env.MC_FAST_JVM === '0') return 1500
+  const age = testedVersions.indexOf(version)
+  if (age <= testedVersions.indexOf('1.12.2')) return 350
+  if (age <= testedVersions.indexOf('1.17.1')) return 500
+  return 650
+}
+
 function parseOptions (argv) {
+  const cpus = os.availableParallelism()
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
       suite: { type: 'string' },
-      // A booting server keeps about three cores busy, and a suite with its server takes up to
-      // 1.3 GB: 8 at once on 24 cores ran clean, with the CPU saturated 10% of the time.
-      jobs: { type: 'string', default: String(Math.max(1, Math.min(Math.floor(os.availableParallelism() / 3), Math.floor(os.freemem() / 1.5 / 2 ** 30)))) },
+      jobs: { type: 'string', default: String(Math.max(1, Math.min(14, Math.floor(cpus / 1.5)))) },
       shards: { type: 'string', default: 'auto' },
-      // An internal suite keeps about a third of a core busy: 30 on 24 cores averaged 43% CPU.
-      'internal-jobs': { type: 'string', default: String(Math.ceil(os.availableParallelism() * 1.25)) },
+      // An internal suite mostly waits on timers, so a small pool is slow whatever it saves on
+      // startup: on 24 CPUs all versions took 36 s with 8 workers, 21 s with 16 and 18 s with 24.
+      'internal-jobs': { type: 'string', default: String(cpus) },
+      'no-pool': { type: 'boolean', default: false },
       logs: { type: 'string', default: 'test-results' },
       'keep-traces': { type: 'boolean', default: false }
     }
@@ -57,6 +75,7 @@ function parseOptions (argv) {
     suites: values.suite ? [values.suite] : SUITES,
     limits: { internal: limit('internal-jobs'), external: limit('jobs') },
     shards,
+    pooled: !values['no-pool'],
     logDir: path.resolve(values.logs),
     keepTraces: values['keep-traces'],
     versionArgs: positionals.slice(0, positionals.length - mochaArgs.length),
@@ -64,16 +83,75 @@ function parseOptions (argv) {
   }
 }
 
+// Processes that each run one internal suite at a time, started as needed and then reused. A
+// process that dies fails the suite it was running, and another one takes its place.
+function createWorkerPool () {
+  const idle = new Set()
+
+  function startWorker () {
+    const child = fork(path.join(__dirname, 'internalWorker.js'), { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+    const worker = { child, logPath: undefined, finish: undefined }
+    // A suite's own output goes straight to its log; this is what node prints, such as a crash.
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', chunk => fs.appendFileSync(worker.logPath, chunk))
+    }
+    child.on('message', reply => worker.finish(reply))
+    child.on('error', err => {
+      fs.appendFileSync(worker.logPath, `\n${err.stack}\n`)
+      worker.finish({ code: 1 })
+    })
+    child.on('close', (code, signal) => {
+      idle.delete(worker)
+      worker.finish({ code: code || signal || 1 })
+    })
+    return worker
+  }
+
+  return {
+    async run (job) {
+      const [worker = startWorker()] = idle
+      idle.delete(worker)
+      fs.writeFileSync(job.logPath, '')
+      worker.logPath = job.logPath
+      const reply = await new Promise(resolve => {
+        worker.finish = resolve
+        worker.child.send({ type: 'run', ...job })
+      })
+      if (worker.child.connected) idle.add(worker)
+      return reply
+    },
+    close () {
+      for (const { child } of idle) child.disconnect()
+    }
+  }
+}
+
+function runProcess (args, env, logPath) {
+  const out = fs.openSync(logPath, 'w')
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', out, out] })
+  fs.closeSync(out)
+  return new Promise(resolve => {
+    child.on('error', err => {
+      fs.appendFileSync(logPath, `\n${err.stack}\n`)
+      resolve({ code: 1 })
+    })
+    child.on('exit', (code, signal) => resolve({ code: code ?? signal }))
+  })
+}
+
 function main () {
   const options = parseOptions(process.argv.slice(2))
   if (options.versionArgs.length) process.env.MC_VERSION = options.versionArgs.join(' ')
   const versions = require('./common/versions').getTestVersions()
+  const newestFirst = [...versions].sort((a, b) => testedVersions.indexOf(b) - testedVersions.indexOf(a))
   fs.mkdirSync(options.logDir, { recursive: true })
 
   const mocha = require.resolve('mocha/bin/mocha.js')
   const started = Date.now()
-  const seconds = since => ((Date.now() - since) / 1000).toFixed(0)
+  const secondsSince = since => (Date.now() - since) / 1000
   const hasGrep = options.mochaArgs.some(arg => arg === '-g' || arg === '--grep' || arg.startsWith('--grep='))
+  const workers = createWorkerPool()
+  let maxConcurrent = 0
 
   function externalShardCount () {
     if (options.shards !== 'auto') return options.shards
@@ -81,58 +159,75 @@ function main () {
     return Math.max(1, Math.min(4, Math.floor(options.limits.external / versions.length)))
   }
 
-  function run (suite, version, shard) {
-    const suffix = shard && shard.total > 1 ? `-s${shard.index}` : ''
+  async function run (suite, version, shard) {
+    const sharded = shard.total > 1
+    const suffix = sharded ? `-s${shard.index}` : ''
     const log = path.join(options.logDir, `${suite}-${version}${suffix}.log`)
     const trace = path.join(options.logDir, `trace-${version}${suffix}.jsonl`)
     const durationsFile = path.join(options.logDir, `durations-${suite}-${version}${suffix}.json`)
-    const env = { ...process.env, MC_VERSION: version, DURATIONS: durationsFile }
-    if (suite === 'external') env.TRACE = trace
-    if (shard && shard.total > 1) env.MC_SHARD = `${shard.index}/${shard.total}`
-    const args = [mocha, '--reporter', path.join(__dirname, 'common/durationsReporter.js'), '--exit', path.join(__dirname, `${suite}Test.js`), ...options.mochaArgs]
-    const out = fs.openSync(log, 'w')
-    const child = spawn(process.execPath, args, { env, stdio: ['ignore', out, out] })
-    fs.closeSync(out)
     const begun = Date.now()
-    return new Promise(resolve => {
-      child.on('error', err => {
-        fs.appendFileSync(log, `\n${err.stack}\n`)
-        resolve(1)
-      })
-      child.on('exit', (code, signal) => resolve(code ?? signal))
-    }).then(code => {
-      const text = fs.readFileSync(log, 'utf8')
-      const counts = ['passing', 'pending', 'failing']
-        .map(kind => text.match(new RegExp(`^\\s+\\d+ ${kind}`, 'm'))?.[0].trim())
-        .filter(Boolean).join(', ')
-      if (code === 0 && suite === 'external' && !options.keepTraces) fs.rmSync(trace, { force: true })
-      const label = shard && shard.total > 1 ? `${version} [${shard.index}/${shard.total}]` : version
-      console.log(`[${seconds(started).padStart(4)}s] ${code === 0 ? 'ok  ' : 'FAIL'} ${suite} ${label} in ${seconds(begun)}s (${counts || `exit ${code}`})`)
-      return { suite, version, shard, code, log, text, durationsFile }
-    })
+    let result
+    if (suite === 'internal' && options.pooled) {
+      result = await workers.run({ version, logPath: log, durationsFile, mochaArgs: options.mochaArgs })
+    } else {
+      const env = { ...process.env, MC_VERSION: version, DURATIONS: durationsFile }
+      if (suite === 'external') {
+        env.TRACE = trace
+        if (!options.keepTraces) env.TRACE_MODE ??= 'ring'
+      }
+      if (sharded) env.MC_SHARD = `${shard.index}/${shard.total}`
+      const args = [mocha, '--reporter', path.join(__dirname, 'common/durationsReporter.js'), '--exit', path.join(__dirname, `${suite}Test.js`), ...options.mochaArgs]
+      result = await runProcess(args, env, log)
+    }
+    const seconds = secondsSince(begun)
+    const { code } = result
+    const text = fs.readFileSync(log, 'utf8')
+    const counts = {}
+    for (const kind of ['passing', 'pending', 'failing']) {
+      counts[kind] = result[kind] ?? Number(text.match(new RegExp(`^\\s+(\\d+) ${kind}`, 'm'))?.[1] ?? 0)
+    }
+    const printedCounts = Object.entries(counts).filter(([, n]) => n).map(([kind, n]) => `${n} ${kind}`).join(', ')
+    if (code === 0 && suite === 'external' && !options.keepTraces) fs.rmSync(trace, { force: true })
+    const label = sharded ? `${version} [${shard.index}/${shard.total}]` : version
+    console.log(`[${secondsSince(started).toFixed(0).padStart(4)}s] ${code === 0 ? 'ok  ' : 'FAIL'} ${suite} ${label} in ${seconds.toFixed(0)}s (${printedCounts || `exit ${code}`})`)
+    return { suite, version, shard, code, seconds, counts, log, text, durationsFile }
   }
 
-  // One queue per suite, drained by that suite's number of workers.
-  async function pool (suite) {
+  async function runSuite (suite) {
     const shards = suite === 'external' ? externalShardCount() : 1
-    const queue = []
-    for (const version of versions) {
-      for (let index = 1; index <= shards; index++) {
-        queue.push({ version, shard: { index, total: shards } })
-      }
-    }
+    const queue = newestFirst.flatMap(version => Array.from({ length: shards }, (_, i) => ({
+      version,
+      shard: { index: i + 1, total: shards },
+      memoryMb: suite === 'external' ? estimateServerMb(version) : 0
+    })))
     const results = []
-    const worker = async () => {
-      while (queue.length) {
-        const job = queue.shift()
-        results.push(await run(suite, job.version, job.shard))
-      }
+    const running = new Set()
+    const memoryBudgetMb = freeMemoryMb() - MEMORY_FLOOR_MB
+    let inFlightMb = 0
+
+    // A suite may always run alone, so that one is always left to wake up the queue.
+    function canStart ({ memoryMb }) {
+      if (running.size === 0) return true
+      if (running.size >= options.limits[suite]) return false
+      return memoryMb === 0 || (inFlightMb + memoryMb <= memoryBudgetMb && freeMemoryMb() > MEMORY_FLOOR_MB)
     }
-    await Promise.all(Array.from({ length: Math.min(options.limits[suite], queue.length) }, worker))
+    async function start ({ version, shard, memoryMb }) {
+      inFlightMb += memoryMb
+      results.push(await run(suite, version, shard))
+      inFlightMb -= memoryMb
+    }
+    while (queue.length || running.size) {
+      while (queue.length && canStart(queue[0])) {
+        const job = start(queue.shift()).finally(() => running.delete(job))
+        running.add(job)
+        maxConcurrent = Math.max(maxConcurrent, running.size)
+      }
+      await Promise.race(running)
+    }
     if (shards > 1) {
       for (const version of versions) {
         const merged = {}
-        for (const r of results.filter(r => r.suite === suite && r.version === version)) {
+        for (const r of results.filter(r => r.version === version)) {
           if (fs.existsSync(r.durationsFile)) {
             Object.assign(merged, JSON.parse(fs.readFileSync(r.durationsFile, 'utf8')))
             fs.rmSync(r.durationsFile, { force: true })
@@ -146,18 +241,29 @@ function main () {
 
   async function runSuites () {
     const results = []
-    for (const suite of options.suites) results.push(...await pool(suite))
+    for (const suite of options.suites) {
+      results.push(...await runSuite(suite))
+      workers.close()
+    }
     return results
   }
 
   return runSuites().then(results => {
+    const totalSeconds = secondsSince(started)
     const failed = results.filter(result => result.code !== 0)
     for (const { suite, version, log, text } of failed) {
       // mocha's report of the failures follows its "N passing" summary line
       const summary = text.search(/^\s+\d+ passing/m)
       console.log(`\n===== FAILED: ${suite} ${version} (${log})\n${summary === -1 ? text.slice(-20000) : text.slice(summary)}`)
     }
-    console.log(`\n${results.length - failed.length} of ${results.length} suites passed in ${seconds(started)}s; logs in ${options.logDir}`)
+    fs.writeFileSync(path.join(options.logDir, 'benchmark-summary.json'), JSON.stringify({
+      startedAt: new Date(started).toISOString(),
+      totalSeconds,
+      suites: options.suites,
+      maxConcurrent,
+      versions: results.map(({ suite, version, shard, code, seconds, counts }) => ({ suite, version, shard, code, seconds, counts }))
+    }, null, 2))
+    console.log(`\n${results.length - failed.length} of ${results.length} suites passed in ${totalSeconds.toFixed(0)}s; logs in ${options.logDir}`)
     process.exitCode = failed.length ? 1 : 0
   })
 }
