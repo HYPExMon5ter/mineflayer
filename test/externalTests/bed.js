@@ -32,6 +32,8 @@ module.exports = () => async (bot) => {
   // Periodic time packets can carry the pre-set time, so wait for one that
   // reflects the change.
   await onceWithCleanup(bot, 'time', { timeout: 5000, checkCondition: () => bot.time.timeOfDay >= midnight })
+  // The server announces the time at once but only makes it dark, which sleeping takes, when it ticks
+  await bot.test.waitForServerTick()
 
   console.log(bot.time.timeOfDay, bot.blockAt(bedPos1).name, bot.blockAt(bedPos2).name)
   const blockAtBed1 = bot.blockAt(bedPos1)

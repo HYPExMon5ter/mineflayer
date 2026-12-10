@@ -3,8 +3,7 @@ const assert = require('assert')
 const { onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = () => async (bot) => {
-  await bot.test.runExample('examples/digger.js', async (name) => {
-    assert.strictEqual(name, 'digger')
+  await bot.test.runExample('examples/digger.js', 'digger', async (name) => {
     // Both commands must be confirmed before digging: the op counteracts
     // spawn protection and the dirt is needed by the later equip step.
     const opped = onceWithCleanup(bot, 'messagestr', {

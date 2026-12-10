@@ -24,7 +24,7 @@ The objective of these tests is to know automatically what works and what doesn'
 
 
 ## Running tests
-The scripts need [Bun](https://bun.com) for linting and type checking, and Java on PATH for the vanilla servers. The tests run on Node.js. `test/run-versions.js` runs one mocha process per version and suite: first the internal suites, then the external suites `--jobs` at a time (default one per three CPUs and 1.5 GB of free memory), and writes each log to `test-results/`. Arguments after a second `--` go to mocha. For example:
+The scripts need [Bun](https://bun.com) for linting and type checking, and Java for the vanilla servers: each runs on an installed JDK that suits its version, or the one that `MC_JAVA_PATH` names. The tests run on Node.js. `test/run-versions.js` runs one mocha process per version and suite: first the internal suites, then the external suites `--jobs` at a time (default two per three CPUs, at most 14, as memory allows), and writes each log to `test-results/`. `--workers` bots share each vanilla server and run its tests at the same time; `--workers 1` runs them one after another. Arguments after a second `--` go to mocha. For example:
 
 ```bash
 # Lint, type check, unit tests, then all tests in all supported versions
@@ -51,6 +51,8 @@ An example : [test/externalTests/digAndBuild.js](https://github.com/PrismarineJS
 
 That file needs to export a function returning a function or an array of function taking as parameter the bot object and a done callback,
  it should contain asserts to test if the tested functionality failed.
+
+Other tests run on the same server at the same time, 512 blocks apart: build around `bot.test.origin`, and name `bot.username` in commands instead of using `@a`, `@p` or an unrestricted `@e`. A test that changes the whole server (the weather, the tick rate) or measures its speed goes in the `global` lane of [test/externalTests/manifest.js](test/externalTests/manifest.js).
 
 
 ## Creating a third party plugin

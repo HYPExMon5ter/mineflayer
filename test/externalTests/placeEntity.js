@@ -19,9 +19,10 @@ module.exports = (version) => {
 
   addTest('place crystal', async (bot) => {
     if (!bot.registry.itemsByName.end_crystal) return // unsupported
-    await bot.test.setBlock({ z: 1, relative: true, blockName: 'obsidian' })
+    const base = bot.entity.position.floored().offset(0, 0, 1)
+    await bot.test.setBlock({ ...base, blockName: 'obsidian' })
     await bot.test.awaitItemReceived(`/give ${bot.username} end_crystal`)
-    const crystal = await bot.placeEntity(bot.blockAt(bot.entity.position.offset(0, 0, 1)), new Vec3(0, 1, 0))
+    const crystal = await bot.placeEntity(bot.blockAt(base), new Vec3(0, 1, 0))
     assert(crystal !== null)
     let name = 'EnderCrystal'
     if (bot.supportFeature('enderCrystalNameEndsInErNoCaps')) {
@@ -35,12 +36,15 @@ module.exports = (version) => {
     assert(entity?.name === name)
     bot.attack(entity)
     await entityGone(bot, entity)
-    await bot.test.setBlock({ z: 1, blockName: 'air', relative: true })
+    // The explosion can have moved the bot
+    await bot.test.setBlock({ ...base, blockName: 'air' })
   })
 
   addTest('place boat', async (bot) => {
-    const filled = onceWithCleanup(bot.world, `blockUpdate:${bot.entity.position.floored().offset(0, -1, -2)}`, { timeout: 20000, checkCondition: (oldBlock, newBlock) => newBlock?.name === 'water' })
-    bot.chat('/fill ~-1 ~-1 ~-1 ~1 ~-1 ~-3 water')
+    const origin = bot.entity.position.floored()
+    const pool = [origin.offset(-1, -1, -1), origin.offset(1, -1, -3)].map(corner => corner.toArray().join(' ')).join(' ')
+    const filled = onceWithCleanup(bot.world, `blockUpdate:${origin.offset(0, -1, -2)}`, { timeout: 20000, checkCondition: (oldBlock, newBlock) => newBlock?.name === 'water' })
+    bot.chat(`/fill ${pool} water`)
     await filled
     await bot.test.awaitItemReceived(`/give ${bot.username} ${bot.registry.itemsByName.oak_boat ? 'oak_boat' : 'boat'}`)
     const boat = await bot.placeEntity(bot.blockAt(bot.entity.position.offset(0, -1, -2)), new Vec3(0, -1, 0))
@@ -51,8 +55,8 @@ module.exports = (version) => {
     assert(entity?.name === name)
     // Empty the pool in one command: emptied one block at a time, the remaining water could flow
     // back into a block in the tick it was emptied, so the client never saw it as air
-    const emptied = onceWithCleanup(bot.world, `blockUpdate:${bot.entity.position.floored().offset(1, -1, -3)}`, { timeout: 20000, checkCondition: (oldBlock, newBlock) => newBlock?.name === 'air' })
-    bot.chat('/fill ~-1 ~-1 ~-1 ~1 ~-1 ~-3 air')
+    const emptied = onceWithCleanup(bot.world, `blockUpdate:${origin.offset(1, -1, -3)}`, { timeout: 20000, checkCondition: (oldBlock, newBlock) => newBlock?.name === 'air' })
+    bot.chat(`/fill ${pool} air`)
     await emptied
     bot.attack(entity)
     await entityGone(bot, entity)

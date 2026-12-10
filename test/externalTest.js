@@ -3,22 +3,25 @@
 const assert = require('assert')
 const mineflayer = require('../')
 const commonTest = require('./externalTests/plugins/testCommon')
+const { getTestMeta } = require('./externalTests/manifest')
 const mc = require('minecraft-protocol')
 const fs = require('fs')
 const path = require('path')
 const readline = require('readline')
 const { spawn } = require('child_process')
 const { promisify } = require('util')
+const { Vec3 } = require('vec3')
 const { nameToMcOfflineUUID } = require('minecraft-protocol/src/datatypes/uuid')
 
 const { warmUpExample } = require('./common/exampleWorker')
 const { getPort } = require('./common/util')
 const { resolveJavaForVersion, getJvmArgsForVersion } = require('./common/javaResolver')
+const { createJobs, runLanes } = require('./common/lanes')
 const { startLatencyProxy } = require('./common/latencyProxy')
 const { watchPacketErrors } = require('./common/packetErrors')
 const serverCache = require('./common/serverCache')
 const trace = require('./common/trace')
-const { once, onceWithCleanup } = require('../lib/promise_utils')
+const { once, onceWithCleanup, sleep, withTimeout } = require('../lib/promise_utils')
 
 // set this to false if you want to test without starting a server automatically
 const START_THE_SERVER = true
@@ -42,39 +45,26 @@ function parseShard () {
 }
 const SHARD = parseShard()
 
-// Relative duration weights (tenths of a second) for LPT bin-packing across shards.
-const TEST_WEIGHTS = {
-  fishing: 60,
-  exampleBee: 55,
-  elytra: 43,
-  toolSpeeds: 42,
-  nether: 38,
-  exampleInventory: 31,
-  exampleDigger: 28,
-  consume: 26,
-  anvil: 25,
-  exampleBlockFinder: 22,
-  trade: 20,
-  placeEntity: 20,
-  digAndBuild: 19,
-  useChests: 15,
-  enchanting: 13,
-  spawnEvent: 12,
-  rain: 10,
-  placeBlock: 9,
-  furnace: 8,
-  crafting: 8,
-  creative: 7,
-  digWaterSpeed: 6
+// MC_WORKERS=n shares the server between n bots that run tests at the same time, each in a plot of
+// its own (common/lanes.js). A shard, or a selection of tests, runs on a single bot.
+function parseWorkers () {
+  const workers = Number(process.env.MC_WORKERS || 1)
+  if (!Number.isInteger(workers) || workers < 1) throw new Error(`Invalid MC_WORKERS: ${process.env.MC_WORKERS} (expected a positive integer)`)
+  const selectsTests = process.argv.some(arg => /^(-[gf]|--f?grep)/.test(arg))
+  // Without the pregenerated world, the Nether test freezes an old server for longer than tests wait
+  const generatesWorld = Boolean(process.env.LEVEL_SEED)
+  return SHARD.total > 1 || selectsTests || generatesWorld ? 1 : workers
 }
+const WORKERS = parseWorkers()
+const BOT_NAMES = ['flatbot', ...Array.from({ length: WORKERS - 1 }, (_, i) => `bot${i + 1}`)]
+// Far enough apart that no bot sees, hears or loads what is in another's plot
+const PLOT_SPACING = 512
+const PREGENERATED_PLOTS = 4
 
 function selectShardFiles (files, shard) {
   if (shard.total <= 1) return files
-  const sorted = [...files].sort((a, b) => {
-    const wa = TEST_WEIGHTS[path.basename(a, '.js')] ?? 2
-    const wb = TEST_WEIGHTS[path.basename(b, '.js')] ?? 2
-    return wb - wa || a.localeCompare(b)
-  })
+  const weightOf = file => getTestMeta(file).weight
+  const sorted = [...files].sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b))
   const bins = Array.from({ length: shard.total }, () => ({ weight: 0, files: [] }))
   for (const file of sorted) {
     let minBin = bins[0]
@@ -82,7 +72,7 @@ function selectShardFiles (files, shard) {
       if (bins[i].weight < minBin.weight) minBin = bins[i]
     }
     minBin.files.push(file)
-    minBin.weight += TEST_WEIGHTS[path.basename(file, '.js')] ?? 2
+    minBin.weight += weightOf(file)
   }
   return bins[shard.index - 1].files
 }
@@ -91,11 +81,10 @@ function selectShardFiles (files, shard) {
 // Set RUN_EXCLUDED_TESTS=1 to include it.
 const excludedTests = process.env.RUN_EXCLUDED_TESTS ? [] : ['digEverything']
 
-// Bots the server already has as operators when it starts
-const OPERATORS = ['flatbot', ...Array.from({ length: 8 }, (_, i) => `bot${i}`)]
-
 const propOverrides = {
   'level-type': 'FLAT',
+  // A server that catches up on ticks would kick a bot for floating for a moment
+  'allow-flight': 'true',
   'spawn-npcs': 'true',
   'spawn-animals': 'false',
   'online-mode': 'false',
@@ -107,10 +96,9 @@ const propOverrides = {
   'enable-command-block': 'true',
   // 26.4 turned the whitelist on by default
   'white-list': 'false',
-  // 8 is the floor: nether portal travel force-generates ±128 blocks (8 chunks)
-  // regardless, and blockfinder.js findBlocks uses maxDistance 128
-  'view-distance': '8',
-  'simulation-distance': '8',
+  // Each bot keeps this many chunks around it loaded. Examples run 50 blocks (4 chunks) from theirs.
+  'view-distance': '5',
+  'simulation-distance': '5',
   // Ephemeral test worlds are deleted in after(), so synchronous disk fsyncs only stall startup/nether/shutdown.
   'sync-chunk-writes': 'false',
   'use-native-transport': 'false' // java 16 throws errors without this, https://www.spigotmc.org/threads/unable-to-access-address-of-buffer.311602
@@ -146,11 +134,10 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
   const MC_SERVER_JAR_DIR = process.env.MC_SERVER_JAR_DIR || `${process.cwd()}/server_jars`
   const MC_SERVER_JAR = `${MC_SERVER_JAR_DIR}/minecraft_server.${version.minecraftVersion}.jar`
   const serverDir = `${MC_SERVER_PATH}_${supportedVersion}${SHARD.total > 1 ? `_s${SHARD.index}` : ''}`
+  // The height that bots stand at on the flat world
+  const GROUND_Y = registry.supportFeature('tallWorld') ? -60 : 4
   // Servers start on a copy of a world generated once per version, unless a seed is asked for
   const usesWorldTemplate = !process.env.LEVEL_SEED
-  // While it boots, 1.18 compiles its data fixers, which leave no room in the default heap for
-  // reading a world
-  const jvmOptions = version.majorVersion === '1.18' ? { maxMemMb: 768 } : {}
   function cleanServerData () {
     fs.rmSync(serverDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -194,7 +181,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
     if (process.env.LEVEL_SEED) props['level-seed'] = process.env.LEVEL_SEED
     fs.writeFileSync(path.join(serverDir, 'server.properties'), Object.entries(props).map(([key, value]) => `${key}=${value}\n`).join(''))
     fs.writeFileSync(path.join(serverDir, 'eula.txt'), 'eula=true')
-    const ops = OPERATORS.map(name => ({ uuid: nameToMcOfflineUUID(name), name, level: 4, bypassesPlayerLimit: false }))
+    const ops = BOT_NAMES.map(name => ({ uuid: nameToMcOfflineUUID(name), name, level: 4, bypassesPlayerLimit: false }))
     fs.writeFileSync(path.join(serverDir, 'ops.json'), JSON.stringify(ops))
     if (usesWorldTemplate) serverCache.copyWorldTemplate(version.minecraftVersion, serverDir)
   }
@@ -206,7 +193,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
     const bundler = serverCache.ensureBundlerClasspath(version.minecraftVersion, MC_SERVER_JAR)
     const launch = bundler ? ['-cp', bundler.classpath.join(path.delimiter), bundler.mainClass] : ['-jar', MC_SERVER_JAR]
     const { javaBin } = resolveJavaForVersion(version.minecraftVersion)
-    const proc = spawn(javaBin, [...getJvmArgsForVersion(version.minecraftVersion, jvmOptions), ...launch, 'nogui'], { cwd: serverDir })
+    const proc = spawn(javaBin, [...getJvmArgsForVersion(version.minecraftVersion), ...launch, 'nogui'], { cwd: serverDir })
     wrap.mcServer = proc
     const recentLines = []
     for (const stream of [proc.stdout, proc.stderr]) {
@@ -228,24 +215,50 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
   }
 
   // Keeps the world the server has just generated for the version's next runs to start on, with the
-  // part of the Nether that the nether test visits, which takes most of that test to generate.
+  // bots' plots and the part of the Nether that the nether test visits. Generating those during the
+  // tests can keep an old server from doing anything else for over 10 seconds, which fails them.
   async function saveWorldTemplate () {
     const save = async () => {
-      const saved = onceWithCleanup(wrap, 'line', { timeout: 60000, checkCondition: line => /Saved the (game|world)/.test(line) })
+      const saved = onceWithCleanup(wrap, 'line', { timeout: 180000, checkCondition: line => /Saved the (game|world)/.test(line) })
       wrap.writeServer('save-all flush\n')
       await saved
     }
+    // Examples join while other tests run, so they must not appear where flatbot's tests build
+    wrap.writeServer(`setworldspawn 0 ${GROUND_Y} 64\n`)
     if (registry.supportFeature('hasExecuteCommand')) {
-      wrap.writeServer('execute in minecraft:the_nether run forceload add -48 -48 47 47\n')
+      const load = (dimension, x, radius) => wrap.writeServer(`execute in minecraft:${dimension} run forceload add ${x - radius} ${-radius} ${x + radius - 1} ${radius - 1}\n`)
+      for (let plot = 0; plot < PREGENERATED_PLOTS; plot++) load('overworld', plot * PLOT_SPACING, 96)
+      // Versions before 1.15 look for a portal in all chunks within 128 blocks of the arrival
+      load('the_nether', 0, registry.version['>=']('1.15') ? 48 : 128)
       await save() // waits until the chunks are generated
-      wrap.writeServer('execute in minecraft:the_nether run forceload remove all\n')
+      for (const dimension of ['overworld', 'the_nether']) wrap.writeServer(`execute in minecraft:${dimension} run forceload remove all\n`)
+      await save()
+    } else {
+      const explorer = await visitNether()
+      await save()
+      explorer.end()
     }
-    await save()
     serverCache.saveWorldTemplate(version.minecraftVersion, serverDir)
   }
 
+  // Generates the Nether within 128 blocks of the spawn on servers that cannot force-load chunks, by
+  // sending a bot through a portal
+  async function visitNether () {
+    const explorer = mineflayer.createBot({ username: 'explorer', port: PORT, host: '127.0.0.1', version: supportedVersion, checkTimeoutInterval: 60000 })
+    await once(explorer, 'spawn', 60000)
+    const teleported = onceWithCleanup(explorer, 'forcedMove', { timeout: 10000, checkCondition: () => explorer.entity.position.xzDistanceTo(new Vec3(0.5, 0, 0.5)) < 1 })
+    wrap.writeServer(`tp explorer 0.5 ${GROUND_Y} 0.5\n`)
+    await teleported
+    await explorer.waitForChunksToLoad()
+    const position = `0 ${GROUND_Y} 0`
+    const arrived = onceWithCleanup(explorer, 'spawn', { timeout: 60000 })
+    wrap.writeServer(`setblock ${position} ${registry.blocksByName.nether_portal ? 'nether_portal' : 'portal'}\n`)
+    await arrived
+    wrap.writeServer(`setblock ${position} air\n`)
+    return explorer
+  }
+
   describe(`mineflayer_external ${supportedVersion}v`, function () {
-    let bot
     let latencyProxy = null
     this.timeout(10 * 60 * 1000)
     before(async function () {
@@ -254,7 +267,7 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
     })
     let ready = false
     before(async function () {
-      this.timeout(1000 * 120)
+      this.timeout(1000 * 300) // generating the world template takes minutes while other servers do too
       if (START_THE_SERVER) {
         await downloadServer()
         writeServerFiles()
@@ -287,43 +300,125 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
           console.log(`bots connect through a ${LATENCY_MS} ms latency proxy on port ${latencyProxy.port}`)
         }
       }
-      console.log('starting bot')
-      await connectBot()
+      console.log(`starting ${BOT_NAMES.join(', ')}`)
+      // 1.20.2 can drop a bot (a ConcurrentModificationException) if the first ones join at once
+      const [firstBot, ...otherBots] = testBots
+      await firstBot.connect()
+      await Promise.all(otherBots.map(testBot => testBot.connect()))
+      if (tests.some(({ file }) => file.startsWith('example'))) warmUpExample(supportedVersion)
+      if (WORKERS > 1) lanes = runLanes({ bots: testBots, jobs: createJobs(tests, getTestMeta), runTest: (testBot, test) => testBot.runTest(test) })
       ready = true
     })
 
-    // Connects the bot the tests share and resolves once it has spawned.
-    async function connectBot () {
-      const newBot = mineflayer.createBot({
-        username: 'flatbot',
-        viewDistance: 'tiny',
-        port: latencyProxy?.port ?? PORT,
-        host: '127.0.0.1',
-        version: supportedVersion,
-        // Dimension travel can stall the server thread past the 30s
-        // keepalive default; mocha's per-test timeout is the real watchdog.
-        checkTimeoutInterval: TEST_TIMEOUT_MS
-      })
-      bot = newBot
-      commonTest(bot, wrap)
-      bot.test.port = latencyProxy?.port ?? PORT
-      bot.test.latencyMs = LATENCY_MS
-      // bot.entity survives a disconnect, so only the end event proves the
-      // connection is gone; the flag dies with the bot on reconnect.
-      bot.once('end', () => { newBot.test.disconnected = true })
-      trace.log('bot created')
-      bot._client.on('connect', () => trace.log('bot tcp connected'))
-      bot._client.on('error', err => trace.log('bot client error', { error: err?.message ?? String(err) }))
-      bot._client.on('end', reason => trace.log('bot client ended', { reason }))
-      bot.once('login', () => trace.log('bot logged in'))
-      await once(bot, 'spawn', 60000)
-      trace.log('bot spawned')
+    // A bot that runs tests, in the plot of the flat world around originX
+    function createTestBot (username, originX) {
+      let bot
+      // The attempt that has the bot, if any
+      let running = null
+      let lastAttemptFailed = false
+
+      // Resolves once the bot has spawned and the server answers it. A 1.12.2–1.20.1 server can stop
+      // reading a new connection for good (docs/AUDIT.md, "Stalled example connections"), and a 1.19
+      // server drops one whose login uses the world's random numbers at the same time as another thread.
+      async function connect (attemptsLeft = 3) {
+        const newBot = mineflayer.createBot({
+          username,
+          viewDistance: 'tiny',
+          port: latencyProxy?.port ?? PORT,
+          host: '127.0.0.1',
+          version: supportedVersion,
+          // Dimension travel can stall the server thread past the 30s
+          // keepalive default; the tests' own timeout is the real watchdog.
+          checkTimeoutInterval: TEST_TIMEOUT_MS
+        })
+        bot = newBot
+        commonTest(bot, wrap, originX)
+        bot.test.port = latencyProxy?.port ?? PORT
+        bot.test.latencyMs = LATENCY_MS
+        // bot.entity survives a disconnect, so only the end event proves the
+        // connection is gone; the flag dies with the bot on reconnect.
+        bot.once('end', () => { newBot.test.disconnected = true })
+        trace.log('bot created', { username })
+        bot._client.on('connect', () => trace.log('bot tcp connected', { username }))
+        bot._client.on('error', err => trace.log('bot client error', { username, error: err?.message ?? String(err) }))
+        bot._client.on('end', reason => trace.log('bot client ended', { username, reason }))
+        bot.once('login', () => trace.log('bot logged in', { username }))
+        const join = async () => {
+          await once(newBot, 'spawn', 60000)
+          trace.log('bot spawned', { username })
+          await withTimeout(newBot._client.requestStatistics(), 10000)
+        }
+        const ended = onceWithCleanup(newBot, 'end').then(([reason]) => { throw new Error(`disconnected (${reason})`) })
+        try {
+          await Promise.race([join(), ended])
+        } catch (err) {
+          if (attemptsLeft === 1) throw err
+          console.log(`  stalled connection of ${username}: ${err.message}`)
+          await reconnect(attemptsLeft - 1)
+        }
+      }
+
+      async function reconnect (attemptsLeft) {
+        console.log(`  Reconnecting ${username}...`)
+        try { bot.end() } catch (e) { /* ignore */ }
+        await sleep(1000)
+        await connect(attemptsLeft)
+        console.log(`  ${username} reconnected`)
+      }
+
+      async function attempt ({ title, file, run }) {
+        trace.beginTest(`${title} (${username})`)
+        // A test that ran out of time, or that mocha gave up on for an uncaught error, cannot be
+        // stopped and would interfere with this one, so leave it the old bot
+        const abandoned = running !== null
+        const current = running = Symbol(title)
+        try {
+          if (abandoned || !bot.entity || bot.test.disconnected) await reconnect()
+          await bot.test.resetState({ mutatesBlocks: lastAttemptFailed || getTestMeta(file).mutatesBlocks })
+          bot.test.sayEverywhere(`### Starting ${title}`)
+          await run(bot)
+        } finally {
+          if (running === current) running = null
+        }
+      }
+
+      // Runs a test and resolves with how long it took and, if it failed, the error
+      async function runTest (test) {
+        const begun = Date.now()
+        let error
+        let timer
+        const timeout = new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`${test.title} took more than ${TEST_TIMEOUT_MS} ms`)), TEST_TIMEOUT_MS)
+        })
+        try {
+          await Promise.race([attempt(test), timeout])
+        } catch (err) {
+          error = err
+        }
+        clearTimeout(timer)
+        lastAttemptFailed = error !== undefined
+        // One that ran out of time leaves its example running and listening to the bot
+        bot.test.abortRunningExample()
+        // Other bots' tests that are running now can also be the ones that received the packet
+        const reports = packetErrors.take()
+        undecodedPackets.push(...reports.map(report => `${test.title}: ${report}`))
+        if (error) console.log(`  [failed] ${test.title} (${username}): ${error.stack ?? error}`)
+        if (error || reports.length) trace.flushToFile()
+        else if (WORKERS === 1) trace.clear() // else it holds the other bots' tests too
+        return { error, durationMs: Date.now() - begun }
+      }
+
+      return { connect, runTest, quit: () => bot?.quit() }
     }
+
+    const testBots = BOT_NAMES.map((name, i) => createTestBot(name, i * PLOT_SPACING))
+    // The tests' results when several bots run them, ahead of mocha, which then only reports them
+    let lanes = null
 
     after(async () => {
       // afterEach does this for the tests
       if (!ready) trace.flushToFile()
-      if (bot) bot.quit()
+      for (const testBot of testBots) testBot.quit()
       latencyProxy?.close()
       // The world is deleted right after, so there is nothing for the server to save on a regular stop
       const server = wrap.mcServer
@@ -335,98 +430,61 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
       cleanServerData()
     })
 
-    // mocha doesn't cancel a test it kills at its timeout, it just stops waiting
-    // for it: the attempt's example keeps running and its listeners keep
-    // reacting to the shared bot, so the next test (or retry) would run the
-    // example twice at once. This hook runs after every attempt, retries too.
-    afterEach(() => bot?.test?.abortRunningExample?.())
+    // Covers the uncaught errors that mocha fails a test for while it is still running
+    afterEach(function () {
+      if (this.currentTest.state !== 'passed' && !this.currentTest.isPending()) trace.flushToFile()
+    })
 
     // A packet the protocol could not decode is dropped with only a log line, and a test can still
     // pass without it. Report every one once the version's suite has run.
     const undecodedPackets = []
-    afterEach(function () {
-      const reports = packetErrors.take()
-      for (const report of reports) undecodedPackets.push(`${this.currentTest.title}: ${report}`)
-      // A failed attempt that mocha is going to retry has no state
-      const passed = (this.currentTest.state === 'passed' || this.currentTest.isPending()) && !reports.length
-      if (passed) trace.clear()
-      else trace.flushToFile()
-    })
     after(function () {
       for (const report of packetErrors.take()) undecodedPackets.push(`after the suite: ${report}`)
       if (undecodedPackets.length) throw new Error(`${undecodedPackets.length} packet(s) could not be decoded:\n${undecodedPackets.join('\n')}`)
     })
 
-    async function reconnectBot () {
-      console.log('  Bot disconnected, reconnecting...')
-      try { bot.end() } catch (e) { /* ignore */ }
-      await new Promise(resolve => setTimeout(resolve, 1000))
-      await connectBot()
-      console.log('  Bot reconnected')
-    }
-
     const externalTestsFolder = path.resolve(__dirname, './externalTests')
-    let distinctFailures = 0
     // Sort test files so example tests (which spawn child processes and can
     // crash/disconnect the bot) run last, limiting their blast radius.
     const dangerousTests = ['exampleBee', 'exampleDigger', 'exampleInventory']
     const allTestFiles = fs.readdirSync(externalTestsFolder)
       .filter(file => fs.statSync(path.join(externalTestsFolder, file)).isFile())
-      .filter(file => excludedTests.indexOf(path.basename(file, '.js')) === -1)
+      .map(file => path.basename(file, '.js'))
+      .filter(file => !excludedTests.includes(file))
     const testFiles = selectShardFiles(allTestFiles, SHARD)
-    before(() => {
-      if (testFiles.some(file => file.startsWith('example'))) warmUpExample(supportedVersion)
+      .sort((a, b) => dangerousTests.includes(a) - dangerousTests.includes(b))
+
+    const tests = testFiles.flatMap(file => {
+      const testFunctions = require(`./externalTests/${file}`)(supportedVersion)
+      if (typeof testFunctions !== 'object') return [{ title: file, file, run: testFunctions }]
+      return Object.entries(testFunctions)
+        .filter(([, testFunction]) => testFunction !== undefined)
+        .map(([name, testFunction]) => ({ title: `${file} ${name}`, file, run: testFunction }))
     })
-    testFiles
-      .sort((a, b) => {
-        const aName = path.basename(a, '.js')
-        const bName = path.basename(b, '.js')
-        const aDangerous = dangerousTests.includes(aName) ? 1 : 0
-        const bDangerous = dangerousTests.includes(bName) ? 1 : 0
-        return aDangerous - bDangerous
-      })
-      .forEach((test) => {
-        test = path.basename(test, '.js')
-        const testFunctions = require(`./externalTests/${test}`)(supportedVersion)
-        const runTest = (testName, testFunction) => {
-          return function (done) {
-            this.timeout(TEST_TIMEOUT_MS)
-            // Disable retries if too many different tests have already failed
-            // on their first attempt (indicates a systemic issue, not flakiness)
-            if (distinctFailures >= 3) this.retries(0)
-            if (this.test._currentRetry > 0) {
-              console.log(`  [retry ${this.test._currentRetry}] ${testName}`)
-            }
-            trace.beginTest(testName)
-            // Reconnect if bot got disconnected by a previous test
-            const reconnect = (!bot.entity || bot.test.disconnected)
-              ? reconnectBot()
-              : Promise.resolve()
-            reconnect.then(() => bot.test.resetState())
-              .then(() => {
-                bot.test.sayEverywhere(`### Starting ${testName}`)
-                return testFunction(bot, done)
-              })
-              .then(res => done())
-              .catch(e => {
-                if (this.test._currentRetry === 0) {
-                  distinctFailures++
-                }
-                done(e)
-              })
-          }
+
+    let distinctFailures = 0
+    for (const test of tests) {
+      const mochaTest = it(test.title, async function () {
+        const retry = this.test._currentRetry
+        // Disable retries if too many different tests have already failed
+        // on their first attempt (indicates a systemic issue, not flakiness)
+        if (distinctFailures >= 3) this.retries(0)
+        let outcome
+        if (lanes && retry === 0) {
+          outcome = await lanes.outcomeOf(test)
+        } else {
+          if (retry > 0) console.log(`  [retry ${retry}] ${test.title}`)
+          await lanes?.done
+          outcome = await testBots[0].runTest(test)
         }
-        if (excludedTests.indexOf(test) === -1) {
-          if (typeof testFunctions === 'object') {
-            for (const testFunctionName in testFunctions) {
-              if (testFunctions[testFunctionName] !== undefined) {
-                it(`${test} ${testFunctionName}`, (testFunctionName => runTest(`${test} ${testFunctionName}`, testFunctions[testFunctionName]))(testFunctionName))
-              }
-            }
-          } else {
-            it(test, runTest(test, testFunctions))
-          }
-        }
+        this.test.ranForMs = outcome.durationMs
+        if (!outcome.error) return
+        if (retry === 0) distinctFailures++
+        throw outcome.error
       })
+      // A test that fails while other bots run theirs gets another try without them. They slow down the
+      // server, which can even fail a test that they do not interfere with, such as one that digs.
+      if (WORKERS > 1) mochaTest.retries(Math.max(mochaTest.retries(), 1))
+    }
   })
 }

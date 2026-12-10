@@ -1,3 +1,6 @@
+const assert = require('assert')
+const { onceWithCleanup } = require('../../lib/promise_utils')
+
 module.exports = () => async (bot) => {
   const Item = require('prismarine-item')(bot.registry)
 
@@ -26,18 +29,15 @@ module.exports = () => async (bot) => {
   // second, enough unless the suite runs through the latency proxy.
   if (!bot.test.latencyMs) await bot.test.setTickRate(60)
   try {
-    bot.fish()
-
-    await new Promise((resolve, reject) => {
-      function onPlayerCollect (collector, collected) {
-        if (collected.name.toLowerCase() === 'item' || collected.type === 'object') {
-          bot.test.sayEverywhere('I caught: ' + collected.displayName)
-          bot.removeListener('playerCollect', onPlayerCollect)
-          resolve()
-        }
-      }
-      bot.on('playerCollect', onPlayerCollect)
-    })
+    // A bite is over before the bot can react to it while the server catches up on ticks
+    let caught = null
+    for (let cast = 0; cast < 3 && !caught; cast++) {
+      const collected = onceWithCleanup(bot, 'playerCollect', { checkCondition: (collector, collected) => collected.name.toLowerCase() === 'item' || collected.type === 'object' })
+      await bot.fish()
+      caught = await Promise.race([collected, bot.test.wait(5000)])
+    }
+    assert.ok(caught, 'caught nothing')
+    bot.test.sayEverywhere('I caught: ' + caught[1].displayName)
   } finally {
     await bot.test.setTickRate(20)
   }

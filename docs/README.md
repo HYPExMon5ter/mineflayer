@@ -264,7 +264,7 @@ The most updated and useful are :
 
 ## Testing
 
-The development scripts need [Bun](https://bun.com) (for linting in parallel and type checking) and Java on PATH (for the vanilla servers); the tests themselves run on Node.js.
+The development scripts need [Bun](https://bun.com) (for linting in parallel and type checking) and Java (for the vanilla servers: each runs on an installed JDK that suits its version, or the one that `MC_JAVA_PATH` names); the tests themselves run on Node.js.
 
 ### Testing everything
 
@@ -283,7 +283,7 @@ Run
 npm run test:versions -- <version>...
 ```
 
-where `<version>` is a supported minecraft version like `1.12.2`, `1.15.2`... `--suite internal` or `--suite external` runs only one suite, and `--jobs N` sets how many vanilla servers run at once (default one per three CPUs and 1.5 GB of free memory).
+where `<version>` is a supported minecraft version like `1.12.2`, `1.15.2`... `--suite internal` or `--suite external` runs only one suite, `--jobs N` sets how many vanilla servers run at once (default two per three CPUs, at most 14, as memory allows), and `--workers N` how many bots share each server to run its tests at the same time (`--workers 1` runs them one after another).
 
 ### Testing specific test
 Run 

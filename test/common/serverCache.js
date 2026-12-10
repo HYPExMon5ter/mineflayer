@@ -1,7 +1,7 @@
 // Files that vanilla test servers share between versions, runs and parallel workers, kept in
 // MC_SERVER_CACHE_DIR (default test/server_cache):
-//   versions/, libraries/      jars unpacked from the 1.18+ bundler jars, one copy of each
-//   worlds/<version>/world/    pre-generated world each server starts on a copy of
+//   versions/, libraries/              jars unpacked from the 1.18+ bundler jars, one copy of each
+//   worlds-<revision>/<version>/world/ pre-generated world each server starts on a copy of
 // Everything is written under a temporary name and renamed into place, so a file or world that
 // exists is complete.
 const crypto = require('crypto')
@@ -12,6 +12,9 @@ const zlib = require('zlib')
 // What a server running on the world leaves in it that must not reach the next one. 26.1 moved
 // the player files into players/.
 const VOLATILE_WORLD_FILES = new Set(['session.lock', 'playerdata', 'advancements', 'stats', 'players'])
+
+// Raise it when the worlds to save change, so that none saved before is used
+const WORLD_REVISION = 2
 
 function cacheRoot () {
   return process.env.MC_SERVER_CACHE_DIR || path.join(__dirname, '..', 'server_cache')
@@ -24,11 +27,16 @@ function temporaryName (target) {
 // Moves a finished temporary file or directory into place. Returns false when another process
 // got there first: Windows does not replace a jar that a running server has open, and no
 // platform replaces a directory.
-function moveIntoPlace (temporary, target) {
+function moveIntoPlace (temporary, target, attempts = 10) {
   try {
     fs.renameSync(temporary, target)
     return true
   } catch (err) {
+    // Windows refuses to move files that something else, such as a virus scanner, is reading
+    if (err.code === 'EPERM' && attempts > 1 && !fs.existsSync(target)) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+      return moveIntoPlace(temporary, target, attempts - 1)
+    }
     fs.rmSync(temporary, { recursive: true, force: true })
     if (!fs.existsSync(target)) throw err
     return false
@@ -107,7 +115,7 @@ function ensureBundlerClasspath (mcVersion, serverJarPath) {
 }
 
 function getWorldTemplateDir (mcVersion) {
-  return path.join(cacheRoot(), 'worlds', mcVersion, 'world')
+  return path.join(cacheRoot(), `worlds-${WORLD_REVISION}`, mcVersion, 'world')
 }
 
 function copyWorld (source, target) {

@@ -139,24 +139,31 @@ function resolveJavaForVersion (mcVersion) {
   return { javaBin, major }
 }
 
-// Heap sizes a flat world with a few bots runs in, and the resident memory of a server given them.
+// 1.18 compiles its data fixers on every core while it boots, which fills most of the heap
+const isDataFixerHeavy = mcVersion => atLeast(mcVersion, '1.18') && !atLeast(mcVersion, '1.19')
+
+// Heap sizes a flat world with a few bots runs in, and the peak resident memory of a server given
+// them. Measured: with less, servers of the same version freeze for up to a second at a time to
+// collect garbage, which slows down their boot and fails tests.
 function getHeapBudgetMb (mcVersion) {
-  if (atLeast(mcVersion, '1.18')) return { xms: 192, xmx: process.env.RUN_EXCLUDED_TESTS ? 640 : 512, estimatedRssMb: 600 }
-  if (atLeast(mcVersion, '1.13')) return { xms: 128, xmx: 384, estimatedRssMb: 450 }
-  return { xms: 96, xmx: 256, estimatedRssMb: 320 }
+  if (atLeast(mcVersion, '1.21')) return { xms: 192, xmx: process.env.RUN_EXCLUDED_TESTS ? 640 : 512, estimatedRssMb: 720 }
+  if (isDataFixerHeavy(mcVersion)) return { xms: 192, xmx: 768, estimatedRssMb: 1250 }
+  if (atLeast(mcVersion, '1.17')) return { xms: 192, xmx: 768, estimatedRssMb: 1050 }
+  if (atLeast(mcVersion, '1.13')) return { xms: 128, xmx: 512, estimatedRssMb: 640 }
+  return { xms: 96, xmx: 256, estimatedRssMb: 350 }
 }
 
 // cdsArchive is an AppCDS archive to start from. With createCds a missing one is written when
 // the JVM exits by itself (a `stop` command): killing the process leaves no archive.
-function getJvmArgsForVersion (mcVersion, { cdsArchive, createCds, maxMemMb } = {}) {
+function getJvmArgsForVersion (mcVersion, { cdsArchive, createCds } = {}) {
   if (process.env.MC_FAST_JVM === '0') return ['-Xms1024M', '-Xmx1024M']
-  const budget = getHeapBudgetMb(mcVersion)
-  const xmx = maxMemMb ?? budget.xmx
-  const args = [`-Xms${Math.min(budget.xms, xmx)}M`, `-Xmx${xmx}M`]
-  // While it boots, 1.18 compiles its data fixers on every core and fills most of the heap. In a
-  // heap this small a single-threaded collector cannot keep up, and the boot takes minutes.
-  if (!atLeast(mcVersion, '1.18') || atLeast(mcVersion, '1.19')) args.push('-XX:+UseSerialGC')
-  args.push('-XX:TieredStopAtLevel=1', '-XX:-UsePerfData')
+  const { xms, xmx } = getHeapBudgetMb(mcVersion)
+  const args = [`-Xms${xms}M`, `-Xmx${xmx}M`]
+  // A single-threaded collector cannot keep up with 1.18's boot, which would take minutes.
+  if (!isDataFixerHeavy(mcVersion)) args.push('-XX:+UseSerialGC')
+  // Measured: C1 code alone boots newer servers faster, but slows down the older ones
+  if (atLeast(mcVersion, '1.20')) args.push('-XX:TieredStopAtLevel=1')
+  args.push('-XX:-UsePerfData')
   if (cdsArchive && resolveJavaForVersion(mcVersion).major >= 17) {
     if (fs.existsSync(cdsArchive)) args.push('-Xshare:auto', `-XX:SharedArchiveFile=${cdsArchive}`)
     else if (createCds) args.push(`-XX:ArchiveClassesAtExit=${cdsArchive}`)

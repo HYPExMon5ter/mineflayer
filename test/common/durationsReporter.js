@@ -5,6 +5,11 @@ const { reporters, Runner } = require('mocha')
 
 class DurationsReporter extends reporters.Spec {
   constructor (runner, options) {
+    // An external test can run before mocha gets to it, so it reports how long it took by itself.
+    // Listening ahead of the spec reporter has it print that too.
+    runner.on(Runner.constants.EVENT_TEST_PASS, test => {
+      if (test.ranForMs !== undefined) test.duration = test.ranForMs
+    })
     super(runner, options)
     const durations = {}
     runner.on(Runner.constants.EVENT_TEST_PASS, test => {

@@ -1,8 +1,7 @@
 // Runs the internal and external (vanilla server) suites of every tested version in parallel,
-// newest version first: its suites take the longest, so none is left running alone at the end.
-// The internal suites share a pool of long-lived processes (internalWorker.js); each external
-// suite is a mocha process of its own, with a vanilla server, and starts when there is memory
-// for it.
+// newest version first. The internal suites share a pool of long-lived processes
+// (internalWorker.js); each external suite is a mocha process of its own, with a vanilla server,
+// and starts when there is memory for it.
 // The internal suites run first, on their own: their timing tests failed under the CPU load
 // of several vanilla servers booting at once.
 //
@@ -10,8 +9,11 @@
 //   --suite internal|external  run only that suite (default: both)
 //   --jobs N                   most external suites (vanilla servers) at once (default: two per
 //                              3 CPUs, up to 14); fewer run while memory is short
+//   --workers N                bots that share each server and run its tests at the same time
+//                              (default: MC_WORKERS, else 4); 1 with mocha's --grep or with shards
 //   --shards auto|N            split each external version across N isolated servers (default: auto,
-//                              up to 4 shards when fewer versions than --jobs are requested)
+//                              up to 4 shards when fewer versions than --jobs are requested and
+//                              --workers is 1)
 //   --internal-jobs N          internal suites at once (default: one per CPU)
 //   --no-pool                  run each internal suite in a process of its own
 //   --logs DIR                 where logs, durations and traces go (default test-results)
@@ -19,15 +21,17 @@
 // Versions default to MC_VERSION, else every tested version.
 //
 // Each suite writes <logs>/<suite>-<version>.log and durations-<suite>-<version>.json; an
-// external suite also writes trace-<version>.jsonl, deleted when it passes (full traces run to
-// ~100 MB per version, so by default TRACE_MODE=ring only keeps the latest packets). The run
-// writes <logs>/benchmark-summary.json. A failing suite's mocha report is printed at the end.
+// external suite also writes trace-<version>.jsonl, deleted when all of it passes without a retry
+// (full traces run to ~100 MB per version, so by default TRACE_MODE=ring only keeps the latest
+// packets). The run writes <logs>/benchmark-summary.json. A failing suite's mocha report is printed
+// at the end.
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { fork, spawn } = require('child_process')
 const { parseArgs } = require('util')
 const { testedVersions } = require('../lib/version')
+const { getHeapBudgetMb } = require('./common/javaResolver')
 
 const SUITES = ['internal', 'external']
 
@@ -35,13 +39,11 @@ const SUITES = ['internal', 'external']
 const MEMORY_FLOOR_MB = 2048
 const freeMemoryMb = () => os.freemem() / 2 ** 20
 
-// Memory, in MB, an external suite's server takes, by the age of its version.
-function estimateServerMb (version) {
-  if (process.env.MC_FAST_JVM === '0') return 1500
-  const age = testedVersions.indexOf(version)
-  if (age <= testedVersions.indexOf('1.12.2')) return 350
-  if (age <= testedVersions.indexOf('1.17.1')) return 500
-  return 650
+// Memory, in MB, an external suite takes: its server's and its mocha process's (with 4 bots).
+const MOCHA_RSS_MB = 440
+function estimateSuiteMb (version) {
+  const serverMb = process.env.MC_FAST_JVM === '0' ? 1500 : getHeapBudgetMb(version).estimatedRssMb
+  return serverMb + MOCHA_RSS_MB
 }
 
 function parseOptions (argv) {
@@ -52,6 +54,7 @@ function parseOptions (argv) {
     options: {
       suite: { type: 'string' },
       jobs: { type: 'string', default: String(Math.max(1, Math.min(14, Math.floor(cpus / 1.5)))) },
+      workers: { type: 'string', default: process.env.MC_WORKERS || '4' },
       shards: { type: 'string', default: 'auto' },
       // An internal suite mostly waits on timers, so a small pool is slow whatever it saves on
       // startup: on 24 CPUs all versions took 36 s with 8 workers, 21 s with 16 and 18 s with 24.
@@ -74,6 +77,7 @@ function parseOptions (argv) {
   return {
     suites: values.suite ? [values.suite] : SUITES,
     limits: { internal: limit('internal-jobs'), external: limit('jobs') },
+    workers: limit('workers'),
     shards,
     pooled: !values['no-pool'],
     logDir: path.resolve(values.logs),
@@ -155,7 +159,7 @@ function main () {
 
   function externalShardCount () {
     if (options.shards !== 'auto') return options.shards
-    if (hasGrep || versions.length >= options.limits.external) return 1
+    if (hasGrep || options.workers > 1 || versions.length >= options.limits.external) return 1
     return Math.max(1, Math.min(4, Math.floor(options.limits.external / versions.length)))
   }
 
@@ -173,6 +177,7 @@ function main () {
       const env = { ...process.env, MC_VERSION: version, DURATIONS: durationsFile }
       if (suite === 'external') {
         env.TRACE = trace
+        env.MC_WORKERS = String(options.workers)
         if (!options.keepTraces) env.TRACE_MODE ??= 'ring'
       }
       if (sharded) env.MC_SHARD = `${shard.index}/${shard.total}`
@@ -186,8 +191,10 @@ function main () {
     for (const kind of ['passing', 'pending', 'failing']) {
       counts[kind] = result[kind] ?? Number(text.match(new RegExp(`^\\s+(\\d+) ${kind}`, 'm'))?.[1] ?? 0)
     }
+    // Attempts that failed and were made again
+    counts.retried = text.match(/^ {2}\[retry \d+\] /gm)?.length ?? 0
     const printedCounts = Object.entries(counts).filter(([, n]) => n).map(([kind, n]) => `${n} ${kind}`).join(', ')
-    if (code === 0 && suite === 'external' && !options.keepTraces) fs.rmSync(trace, { force: true })
+    if (code === 0 && !counts.retried && suite === 'external' && !options.keepTraces) fs.rmSync(trace, { force: true })
     const label = sharded ? `${version} [${shard.index}/${shard.total}]` : version
     console.log(`[${secondsSince(started).toFixed(0).padStart(4)}s] ${code === 0 ? 'ok  ' : 'FAIL'} ${suite} ${label} in ${seconds.toFixed(0)}s (${printedCounts || `exit ${code}`})`)
     return { suite, version, shard, code, seconds, counts, log, text, durationsFile }
@@ -198,7 +205,7 @@ function main () {
     const queue = newestFirst.flatMap(version => Array.from({ length: shards }, (_, i) => ({
       version,
       shard: { index: i + 1, total: shards },
-      memoryMb: suite === 'external' ? estimateServerMb(version) : 0
+      memoryMb: suite === 'external' ? estimateSuiteMb(version) : 0
     })))
     const results = []
     const running = new Set()

@@ -30,7 +30,9 @@ describe('test harness infrastructure', () => {
 
   describe('java resolver', () => {
     const JAVA_EXE = process.platform === 'win32' ? 'java.exe' : 'java'
-    const TUNED = ['-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-XX:-UsePerfData']
+    const SERIAL_GC = '-XX:+UseSerialGC'
+    const C1_ONLY = '-XX:TieredStopAtLevel=1'
+    const NO_PERF_DATA = '-XX:-UsePerfData'
 
     // The resolver remembers the JDKs it found, so each test takes a fresh copy.
     function loadResolver () {
@@ -112,21 +114,33 @@ describe('test harness infrastructure', () => {
 
     it('sizes the heap by version', () => {
       const { getHeapBudgetMb } = loadResolver()
-      assert.deepStrictEqual(getHeapBudgetMb('1.12.2'), { xms: 96, xmx: 256, estimatedRssMb: 320 })
-      assert.deepStrictEqual(getHeapBudgetMb('1.13.2'), { xms: 128, xmx: 384, estimatedRssMb: 450 })
-      assert.deepStrictEqual(getHeapBudgetMb('1.17.1'), { xms: 128, xmx: 384, estimatedRssMb: 450 })
-      assert.deepStrictEqual(getHeapBudgetMb('26.4'), { xms: 192, xmx: 512, estimatedRssMb: 600 })
+      const expected = {
+        '1.12.2': { xms: 96, xmx: 256, estimatedRssMb: 350 },
+        '1.13.2': { xms: 128, xmx: 512, estimatedRssMb: 640 },
+        '1.16.5': { xms: 128, xmx: 512, estimatedRssMb: 640 },
+        '1.17.1': { xms: 192, xmx: 768, estimatedRssMb: 1050 },
+        '1.18.2': { xms: 192, xmx: 768, estimatedRssMb: 1250 },
+        '1.20.6': { xms: 192, xmx: 768, estimatedRssMb: 1050 },
+        1.21: { xms: 192, xmx: 512, estimatedRssMb: 720 },
+        26.4: { xms: 192, xmx: 512, estimatedRssMb: 720 }
+      }
+      for (const [version, budget] of Object.entries(expected)) assert.deepStrictEqual(getHeapBudgetMb(version), budget, version)
       process.env.RUN_EXCLUDED_TESTS = '1'
       assert.strictEqual(getHeapBudgetMb('26.4').xmx, 640)
+      assert.strictEqual(getHeapBudgetMb('1.18.2').xmx, 768)
     })
 
     it('builds the JVM arguments', () => {
       const { getJvmArgsForVersion } = loadResolver()
-      assert.deepStrictEqual(getJvmArgsForVersion('1.8.8'), ['-Xms96M', '-Xmx256M', ...TUNED])
-      assert.deepStrictEqual(getJvmArgsForVersion('26.4'), ['-Xms192M', '-Xmx512M', ...TUNED])
-      for (const version of ['1.17.1', '1.19', '1.21.11']) assert.ok(getJvmArgsForVersion(version).includes('-XX:+UseSerialGC'), version)
-      assert.deepStrictEqual(getJvmArgsForVersion('1.18.2'), ['-Xms192M', '-Xmx512M', ...TUNED.slice(1)])
-      assert.deepStrictEqual(getJvmArgsForVersion('26.4', { maxMemMb: 128 }), ['-Xms128M', '-Xmx128M', ...TUNED])
+      const expected = {
+        '1.8.8': ['-Xms96M', '-Xmx256M', SERIAL_GC, NO_PERF_DATA],
+        '1.17.1': ['-Xms192M', '-Xmx768M', SERIAL_GC, NO_PERF_DATA],
+        '1.18.2': ['-Xms192M', '-Xmx768M', NO_PERF_DATA],
+        '1.19.4': ['-Xms192M', '-Xmx768M', SERIAL_GC, NO_PERF_DATA],
+        '1.20.1': ['-Xms192M', '-Xmx768M', SERIAL_GC, C1_ONLY, NO_PERF_DATA],
+        26.4: ['-Xms192M', '-Xmx512M', SERIAL_GC, C1_ONLY, NO_PERF_DATA]
+      }
+      for (const [version, args] of Object.entries(expected)) assert.deepStrictEqual(getJvmArgsForVersion(version), args, version)
       process.env.MC_FAST_JVM = '0'
       assert.deepStrictEqual(getJvmArgsForVersion('26.4'), ['-Xms1024M', '-Xmx1024M'])
     })
@@ -135,13 +149,76 @@ describe('test harness infrastructure', () => {
       installFakeJdks('corretto-1.8.0_292', 'jdk-25.0.5+8')
       const { getJvmArgsForVersion } = loadResolver()
       const cdsArchive = path.join(directory, '26.4.jsa')
-      const cdsArgs = (version, options) => getJvmArgsForVersion(version, options).slice(2 + TUNED.length)
+      const cdsArgs = (version, options) => getJvmArgsForVersion(version, options).slice(getJvmArgsForVersion(version).length)
 
       assert.deepStrictEqual(cdsArgs('26.4', { cdsArchive }), [])
       assert.deepStrictEqual(cdsArgs('26.4', { cdsArchive, createCds: true }), [`-XX:ArchiveClassesAtExit=${cdsArchive}`])
       write(cdsArchive)
       assert.deepStrictEqual(cdsArgs('26.4', { cdsArchive, createCds: true }), ['-Xshare:auto', `-XX:SharedArchiveFile=${cdsArchive}`])
       assert.deepStrictEqual(cdsArgs('1.8.8', { cdsArchive, createCds: true }), [])
+    })
+  })
+
+  describe('test lanes', () => {
+    const { createJobs, runLanes } = require('./common/lanes')
+    const { sleep } = require('../lib/promise_utils')
+
+    const META = {
+      nether: { lane: 'global', weight: 5 },
+      rain: { lane: 'global', weight: 1 },
+      bed: { lane: 'parallel', weight: 2 },
+      dig: { lane: 'parallel', weight: 9 },
+      exampleBee: { lane: 'parallel', weight: 3, group: 'examples' },
+      exampleDigger: { lane: 'parallel', weight: 4, group: 'examples' }
+    }
+    const jobsOf = (...titles) => createJobs(titles.map(title => ({ title, file: title.split(' ')[0] })), file => META[file])
+    const testsOf = jobs => jobs.flatMap(job => job.tests)
+
+    it('makes a job of each file or group', () => {
+      const jobs = jobsOf('bed sleeps', 'bed wakes', 'exampleBee', 'rain', 'exampleDigger')
+      assert.deepStrictEqual(jobs.map(({ lane, weight, tests }) => ({ lane, weight, titles: tests.map(test => test.title) })), [
+        { lane: 'parallel', weight: 2, titles: ['bed sleeps', 'bed wakes'] },
+        { lane: 'parallel', weight: 7, titles: ['exampleBee', 'exampleDigger'] },
+        { lane: 'global', weight: 1, titles: ['rain'] }
+      ])
+    })
+
+    it('runs every test once, global ones on the first bot and no two of a group at a time', async () => {
+      const jobs = jobsOf('rain', 'nether', 'bed', 'dig', 'exampleBee', 'exampleDigger')
+      const started = []
+      const ended = []
+      const { outcomeOf, done } = runLanes({
+        bots: ['flatbot', 'bot1', 'bot2'],
+        jobs,
+        runTest: async (bot, { title }) => {
+          started.push({ bot, title, after: [...ended] })
+          await sleep(title === 'nether' ? 50 : 5)
+          ended.push(title)
+          return { title }
+        }
+      })
+      await done
+      assert.deepStrictEqual(started.slice(0, 3).map(({ bot, title }) => `${bot} ${title}`), ['flatbot nether', 'bot1 dig', 'bot2 exampleBee'])
+      assert.deepStrictEqual(ended.sort(), testsOf(jobs).map(test => test.title).sort())
+      const startOf = title => started.find(start => start.title === title)
+      assert.strictEqual(startOf('rain').bot, 'flatbot')
+      assert.ok(startOf('rain').after.includes('nether'))
+      assert.ok(startOf('exampleDigger').after.includes('exampleBee'))
+      for (const test of testsOf(jobs)) assert.deepStrictEqual(await outcomeOf(test), { title: test.title })
+    })
+
+    it('has the first bot join the others once the global tests are done', async () => {
+      const jobs = jobsOf('rain', 'dig', 'bed')
+      const bots = new Map()
+      await runLanes({
+        bots: ['flatbot', 'bot1'],
+        jobs,
+        runTest: async (bot, { title }) => {
+          bots.set(title, bot)
+          await sleep(title === 'dig' ? 50 : 5)
+        }
+      }).done
+      assert.deepStrictEqual(Object.fromEntries(bots), { rain: 'flatbot', dig: 'bot1', bed: 'flatbot' })
     })
   })
 

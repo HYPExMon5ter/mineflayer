@@ -215,8 +215,8 @@ if (!isMainThread) {
     emit({ type, name, data })
   }
 
-  function packet (dir, name, data) {
-    emit({ type: 'PACKET', dir, name, data })
+  function packet (dir, name, data, bot) {
+    emit({ type: 'PACKET', dir, name, bot, data })
   }
 
   function log (msg, args) {

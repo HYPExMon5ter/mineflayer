@@ -6,16 +6,21 @@ const { startExample } = require('../../common/exampleWorker')
 const trace = require('../../common/trace')
 
 const timeout = 5000
+// How far around its origin what a bot's tests leave is looked for. The examples run 50 blocks
+// from it, and other bots' origins are 512 blocks away.
+const PLOT_RADIUS = 128
 module.exports = inject
 
-function inject (bot, wrap) {
+// originX: where along x the plot is that the bot's tests build in
+function inject (bot, wrap, originX = 0) {
   console.log(bot.version)
 
   bot.test = {}
-  bot._client.on('packet', (data, meta) => trace.packet('S2C', meta.name, data))
+  bot._client.on('packet', (data, meta) => trace.packet('S2C', meta.name, data, bot.username))
   const oldWrite = bot._client.write
   bot._client.write = function (name, data) {
-    trace.packet('C2S', name, data)
+    if (name === 'window_click') clickedSinceReset = true
+    trace.packet('C2S', name, data, bot.username)
     oldWrite.apply(this, arguments)
   }
   bot.test.dumpMarker = msg => trace.log(msg)
@@ -31,7 +36,7 @@ function inject (bot, wrap) {
   })
   bot.test.groundY = bot.supportFeature('tallWorld') ? -60 : 4
   // The block resetState stands the bot on; tests build around the bot
-  bot.test.origin = new Vec3(0, bot.test.groundY, 0)
+  bot.test.origin = new Vec3(originX, bot.test.groundY, 0)
   bot.test.sayEverywhere = sayEverywhere
   bot.test.clearInventory = clearInventory
   bot.test.becomeSurvival = becomeSurvival
@@ -110,7 +115,7 @@ function inject (bot, wrap) {
     // same server command batch before awaiting the marker echo.
     bot.chat(`/fill ~-5 ${realGroundY} ~-5 ~5 ${realGroundY + 4} ~5 air`)
     bot.chat(`/fill ~-5 ${realGroundY - 1} ~-5 ~5 ${realGroundY - 1} ~5 ${grassName}`)
-    bot.chat(`/kill @e[type=${itemEntityType}]`)
+    bot.chat(`/kill ${inPlot(itemEntityType)}`)
     // The marker echo only proves the fills executed: command feedback is
     // sent immediately while block changes flush at tick end, so the client
     // can still hold pre-fill blocks after the echo.
@@ -161,12 +166,22 @@ function inject (bot, wrap) {
   // for them; but block interaction packets are not ordered behind commands
   // on 1.21.9+, so this must precede acting on such a block.
   async function awaitCommandsProcessed (marker) {
+    // Every bot hears the others' markers
+    const ownMarker = `${marker} [${bot.username}]`
     const echo = onceWithCleanup(bot, 'messagestr', {
       timeout: 5000,
-      checkCondition: (message) => message.includes(marker)
+      checkCondition: (message) => message.includes(ownMarker)
     })
-    bot.chat(marker)
+    bot.chat(ownMarker)
     await echo
+  }
+
+  // Command selector for the entities of a type in the bot's plot, which leaves alone those of other
+  // bots
+  function inPlot (entityType) {
+    const { x, y, z } = bot.test.origin
+    const radius = bot.registry.isOlderThan('1.13') ? `r=${PLOT_RADIUS}` : `distance=..${PLOT_RADIUS}`
+    return `@e[type=${entityType},x=${x},y=${y},z=${z},${radius}]`
   }
 
   async function placeBlock (slot, position) {
@@ -185,6 +200,12 @@ function inject (bot, wrap) {
   let worldDirty = true
   let dropsMaybePresent = true
   let windowUsedSinceReset = false
+  let clickedSinceReset = false
+  // A respawned bot keeps the chunks it has if it stays in its world, but the server only updates
+  // those that it sends again
+  bot._client.on('respawn', () => {
+    for (const { chunkX, chunkZ } of bot.world.getColumns()) bot.world.unloadColumn(chunkX, chunkZ)
+  })
   bot.on('blockUpdate', () => { worldDirty = true })
   bot.on('chunkColumnLoad', () => { worldDirty = true })
   bot.on('entitySpawn', (entity) => { if (isDroppedItem(entity)) dropsMaybePresent = true })
@@ -195,9 +216,16 @@ function inject (bot, wrap) {
   })
 
   // Always leaves you in creative mode. Blocks that changed since the last reset are repaired;
-  // `mutatesBlocks: false` says that none did.
+  // `mutatesBlocks: false` leaves that to a later reset, for a test that does not build on them.
   async function resetState ({ mutatesBlocks = true } = {}) {
     if (tickRate !== 20) await setTickRate(20) // a test that timed out has not restored it yet
+    // From 1.21.9 commands overtake the last test's clicks, which wait for the server's next tick.
+    // An item they toss would then escape the /kill, and the server's answer to them, the whole
+    // inventory, could arrive in the middle of the next test.
+    if (clickedSinceReset) {
+      await bot._client.requestStatistics()
+      clickedSinceReset = false
+    }
     // The server leaves survival before it teleports, so a bot brought down from the air takes no
     // fall damage
     const creative = becomeCreative().then(() => bot.creative.startFlying())
@@ -291,13 +319,14 @@ function inject (bot, wrap) {
       const key = msg.translate ?? msg.json?.extra?.[0]?.translate
       if (key === 'commands.clear.success' || key === 'commands.clear.success.single') {
         if (!hasItems()) return
-        // Short: what is left can be an item that only the client believes in
+        // Short: what is left can be a ghost item
         const cleared = await onceWithCleanup(bot.inventory, 'updateSlot', {
           timeout: 100,
           checkCondition: () => !hasItems()
         }).then(() => true, () => false)
         if (cleared) return
         await waitForServerTick()
+        removeGhostItems()
         return
       }
     }
@@ -337,6 +366,15 @@ function inject (bot, wrap) {
     await finalClear
     if (!(await stoneCleared)) {
       await waitForServerTick()
+    }
+    removeGhostItems()
+  }
+
+  // The items that the client still has once the server has cleared the inventory and sent so. The
+  // server has none and would never take them away from it (trade and useChests leave such items).
+  function removeGhostItems () {
+    for (const [slot, item] of bot.inventory.slots.entries()) {
+      if (item) bot.inventory.updateSlot(slot, null)
     }
   }
 
@@ -437,15 +475,15 @@ function inject (bot, wrap) {
   // dies waiting for chunks the server never sends, and the server never applies its settings, so
   // the skin parts it broadcasts for that player stay unset. Only that failure is the server's, and
   // only it starts the example once more.
-  async function runExample (file, run) {
+  async function runExample (file, username, run) {
     try {
-      return await runExampleOnce(file, run)
+      return await runExampleOnce(file, username, run)
     } catch (err) {
       if (!err.stalledConnection) throw err
       const message = `stalled example connection: ${file} never received its chunks and the server never applied its settings; starting it again`
       console.log(message)
       bot.test.dumpMarker(message)
-      return runExampleOnce(file, run)
+      return runExampleOnce(file, username, run)
     }
   }
 
@@ -458,40 +496,39 @@ function inject (bot, wrap) {
     return 13
   }
 
-  async function runExampleOnce (file, run) {
-    let childBotName
+  async function runExampleOnce (file, username, run) {
     let childEntity
     let childOutput = ''
     const abort = new AbortController()
     runningExample = abort
 
     const detectChildJoin = async () => {
-      const [message] = await onceWithCleanup(bot, 'message', {
+      await onceWithCleanup(bot, 'message', {
         signal: abort.signal,
-        checkCondition: message => message.json.translate === 'multiplayer.player.joined'
+        checkCondition: ({ json }) => json.translate === 'multiplayer.player.joined' && json.with[0].insertion === username
       })
-      childBotName = message.json.with[0].insertion
       const targetPos = bot.test.origin.offset(50, 0, 0)
-      bot.chat(`/tp ${childBotName} ${targetPos.x} ${targetPos.y} ${targetPos.z}`)
+      bot.chat(`/tp ${username} ${targetPos.x} ${targetPos.y} ${targetPos.z}`)
       // Wait for the child entity to arrive at the teleport target,
       // confirming the server has processed the TP
-      while (!bot.players[childBotName]?.entity ||
-             bot.players[childBotName].entity.position.distanceTo(targetPos) > 5) {
+      while (!bot.players[username]?.entity ||
+             bot.players[username].entity.position.distanceTo(targetPos) > 5) {
+        abort.signal.throwIfAborted()
         await sleep(25)
       }
-      childEntity = bot.players[childBotName].entity
+      childEntity = bot.players[username].entity
       bot.chat('loaded')
     }
 
     const runExampleOnReady = async () => {
       await onceWithCleanup(bot, 'chat', {
         signal: abort.signal,
-        checkCondition: (username, message) => message === 'Ready!'
+        checkCondition: (from, message) => from === username && message === 'Ready!'
       })
-      return run(childBotName)
+      return run(username)
     }
 
-    const example = startExample(file, ['127.0.0.1', `${bot.test.port}`], {
+    const example = startExample(file, ['127.0.0.1', `${bot.test.port}`, username], {
       version: bot.version,
       onStdout: (data) => console.log(`${data}`),
       onStderr: (data) => {
@@ -592,7 +629,7 @@ function inject (bot, wrap) {
     const drops = Object.values(bot.entities).filter(entity => isDroppedItem(entity) && entity.position.distanceTo(position) < 3)
     if (!drops.length) return
     const gone = awaitGone(drops)
-    bot.chat(`/kill @e[type=${itemEntityType}]`)
+    bot.chat(`/kill ${inPlot(itemEntityType)}`)
     await gone
   }
 
@@ -604,7 +641,7 @@ function inject (bot, wrap) {
   // the client does show are awaited until it is told they are gone, so a test never finds one the
   // server no longer has.
   async function removeAllDrops () {
-    bot.chat(`/kill @e[type=${itemEntityType}]`)
+    bot.chat(`/kill ${inPlot(itemEntityType)}`)
     await awaitCommandsProcessed('drops-removed')
     await awaitGone(Object.values(bot.entities).filter(isDroppedItem))
   }
@@ -614,13 +651,13 @@ function inject (bot, wrap) {
   }
 
   // /kill only starts the death animation (~1s before the server removes the entity
-  // and frees its hitbox). Teleporting it out of tracking range first removes it from
+  // and frees its hitbox). Teleporting it up into the air first removes it from
   // the area immediately while /kill still cleans it up server-side.
   async function killEntity (entity) {
     if (!bot.entities[entity.id]) return // gone along with the entity that rode it
     const gone = onceWithCleanup(bot, 'entityGone', { timeout: 5000, checkCondition: (e) => e.id === entity.id })
-    bot.chat(`/tp @e[type=${entity.name}] ~ 200 ~`)
-    bot.chat(`/kill @e[type=${entity.name}]`)
+    bot.chat(`/tp ${inPlot(entity.name)} ~ ${bot.test.origin.y + 100} ~`)
+    bot.chat(`/kill ${inPlot(entity.name)}`)
     await gone
   }
 

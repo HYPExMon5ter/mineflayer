@@ -3,8 +3,7 @@ const assert = require('assert')
 const { onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = () => async (bot) => {
-  await bot.test.runExample('examples/bee.js', async (name) => {
-    assert.strictEqual(name, 'bee')
+  await bot.test.runExample('examples/bee.js', 'bee', async (name) => {
     // Wait for the server to confirm the op instead of sleeping a fixed 2s.
     const opped = onceWithCleanup(bot, 'messagestr', {
       timeout: 5000,
