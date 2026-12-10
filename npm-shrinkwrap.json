@@ -10,17 +10,17 @@
       "version": "4.39.0",
       "license": "MIT",
       "dependencies": {
-        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-1/minecraft-data-3.117.0.tgz",
-        "minecraft-protocol": "git+https://github.com/HYPExMon5ter/node-minecraft-protocol.git#e36fb07a1c2f501a5c4359e7a1f120f6be9d46b3",
+        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-2/minecraft-data-3.119.0.tgz",
+        "minecraft-protocol": "git+https://github.com/HYPExMon5ter/node-minecraft-protocol.git#303cfaafe98b050e3cea81799a2d3cda5c18f7be",
         "mojangson": "^2.0.4",
         "prismarine-biome": "^1.1.1",
         "prismarine-block": "^1.22.0",
         "prismarine-chat": "^1.7.1",
-        "prismarine-chunk": "git+https://github.com/HYPExMon5ter/prismarine-chunk.git#a86b539aa4281c460170af781c38a550048d2625",
+        "prismarine-chunk": "git+https://github.com/HYPExMon5ter/prismarine-chunk.git#37cd3dc9d1161e826325045a485c91b76efe1cb4",
         "prismarine-entity": "^2.5.0",
-        "prismarine-item": "git+https://github.com/HYPExMon5ter/prismarine-item.git#bef51c28fd6cef45cf2d2d7afe1a1156a9deaeb2",
+        "prismarine-item": "git+https://github.com/HYPExMon5ter/prismarine-item.git#278b6359c2306eece28f905e8d1d96f2c22297b3",
         "prismarine-nbt": "^2.0.0",
-        "prismarine-physics": "git+https://github.com/HYPExMon5ter/prismarine-physics.git#3627d955a0fb9b0b4adcfc3d8377fd8ec67271ab",
+        "prismarine-physics": "git+https://github.com/HYPExMon5ter/prismarine-physics.git#ce63b8ad609df009ae52f0d113c6089c0a489bcd",
         "prismarine-recipe": "^1.5.0",
         "prismarine-registry": "^1.10.0",
         "prismarine-windows": "git+https://github.com/HYPExMon5ter/prismarine-windows.git#55f006e055cb960f586fda1a35c7ac59927b5844",
@@ -4698,9 +4698,9 @@
       }
     },
     "node_modules/minecraft-data": {
-      "version": "3.117.0",
-      "resolved": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-1/minecraft-data-3.117.0.tgz",
-      "integrity": "sha512-fe+I3J3xFWw5I756kUBHy1c6Ie5FyOhrwP7KX5qpqoQJsjLacvNwKrlINuZEmyg5GAmLQTff3Py/WsZpqbgRgw==",
+      "version": "3.119.0",
+      "resolved": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-2/minecraft-data-3.119.0.tgz",
+      "integrity": "sha512-sQW/JSg0EzCJpsC7RYCYycA6jQedamdiJOKPw+3jQS58ywDxfjhK01BOA1eBNRphpGoAGbwATE2pQGyG0cGM0A==",
       "license": "MIT"
     },
     "node_modules/minecraft-folder-path": {
@@ -4711,8 +4711,8 @@
     },
     "node_modules/minecraft-protocol": {
       "version": "1.68.0",
-      "resolved": "git+ssh://git@github.com/HYPExMon5ter/node-minecraft-protocol.git#e36fb07a1c2f501a5c4359e7a1f120f6be9d46b3",
-      "integrity": "sha512-A5qIj3e3YXFnGTBSIfSpbrB9dfcA3yrcBZ2cfW7EkNLMNl/ZWi00LswxaEW8oifIe1kE4s7Az+0eKrXbmZn8JQ==",
+      "resolved": "git+ssh://git@github.com/HYPExMon5ter/node-minecraft-protocol.git#303cfaafe98b050e3cea81799a2d3cda5c18f7be",
+      "integrity": "sha512-bSNl1RiOL2XC8ERK5HNHWL489YLeQ893ZIjQ2FrZAlc5Dc/14yOuUy8vmEJ8V59ML0obbPfuN8j8nqWIvy/S0w==",
       "license": "BSD-3-Clause",
       "dependencies": {
         "@types/node-rsa": "^1.1.4",
@@ -4722,7 +4722,7 @@
         "debug": "^4.3.2",
         "endian-toggle": "^0.0.0",
         "lodash.merge": "^4.3.0",
-        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-1/minecraft-data-3.117.0.tgz",
+        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-2/minecraft-data-3.119.0.tgz",
         "minecraft-folder-path": "^1.2.0",
         "node-fetch": "^2.6.1",
         "node-rsa": "^0.4.2",
@@ -5838,11 +5838,11 @@
     },
     "node_modules/prismarine-chunk": {
       "version": "1.41.0",
-      "resolved": "git+ssh://git@github.com/HYPExMon5ter/prismarine-chunk.git#a86b539aa4281c460170af781c38a550048d2625",
-      "integrity": "sha512-hHKPYDhwNRX2Mfq5O1+qZ3tkQZWqyHgMn+N41o3KJ004OcLNARfXf/JqO/7IeVnqpJMc3v/QdHpE0TVqx4KZbw==",
+      "resolved": "git+ssh://git@github.com/HYPExMon5ter/prismarine-chunk.git#37cd3dc9d1161e826325045a485c91b76efe1cb4",
+      "integrity": "sha512-w9TQlz76otkfQLDEBvDPRCSh+I02k27J5cgrbVzMf/KMNEkxx6e/PoLf0FNRySlpGnNWaj59Bdxft12l0c0oiA==",
       "license": "MIT",
       "dependencies": {
-        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-1/minecraft-data-3.117.0.tgz",
+        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-2/minecraft-data-3.119.0.tgz",
         "prismarine-biome": "^1.2.0",
         "prismarine-block": "^1.14.1",
         "prismarine-nbt": "^2.2.1",
@@ -5870,8 +5870,8 @@
     },
     "node_modules/prismarine-item": {
       "version": "1.18.0",
-      "resolved": "git+ssh://git@github.com/HYPExMon5ter/prismarine-item.git#bef51c28fd6cef45cf2d2d7afe1a1156a9deaeb2",
-      "integrity": "sha512-kNdvWYg2YagZHRU45I0+CuGn+1iLli78kVVbSWsCIit1WSt0OhlOpeCvp2iHRyG2yvZNRWazFV7bLGzgyikybQ==",
+      "resolved": "git+ssh://git@github.com/HYPExMon5ter/prismarine-item.git#278b6359c2306eece28f905e8d1d96f2c22297b3",
+      "integrity": "sha512-zxZPJDDrl4f6qA0FvTRXwUUG97dXg3A93hCFSpF6qb0X2ObcSDzPCFFa6RoKB8DgAltrM7dquuvF6G/T0iHQzw==",
       "license": "MIT",
       "dependencies": {
         "prismarine-nbt": "^2.0.0",
@@ -5889,11 +5889,11 @@
     },
     "node_modules/prismarine-physics": {
       "version": "1.11.1",
-      "resolved": "git+ssh://git@github.com/HYPExMon5ter/prismarine-physics.git#3627d955a0fb9b0b4adcfc3d8377fd8ec67271ab",
-      "integrity": "sha512-KEiTeRe1kL5ZxMxYi7Y/KGGz4w2JTXdL5XfdjSAr5Q0w0UnfBg0VZhaoXYUoP7I3WUBsB6UeU/MlykU9bzP8GA==",
+      "resolved": "git+ssh://git@github.com/HYPExMon5ter/prismarine-physics.git#ce63b8ad609df009ae52f0d113c6089c0a489bcd",
+      "integrity": "sha512-k8wY+p102MQ6CWAMriv15AFUmJ1X3Ji1ntFCSLswN/fqD9YL2NEOqxOo7SYVRpPbDLap66kpnBidb/RFy4F7yg==",
       "license": "MIT",
       "dependencies": {
-        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-1/minecraft-data-3.117.0.tgz",
+        "minecraft-data": "https://github.com/HYPExMon5ter/node-minecraft-data/releases/download/java-26.4-data-2/minecraft-data-3.119.0.tgz",
         "prismarine-nbt": "^2.0.0",
         "vec3": "^0.2.0"
       }

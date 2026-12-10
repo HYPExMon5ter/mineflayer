@@ -10,7 +10,7 @@ You need Node.js 22 or newer and Git. `npm install mineflayer` installs the upst
 
 ## This fork compared with upstream
 
-Compared with upstream 4.39.0, the latest release on 2026-12-10.
+Compared with upstream 4.39.0, the latest release on 2026-12-10. The fork also has the fixes upstream has merged since that release.
 
 | | Upstream 4.39.0 | This fork |
 |---|---|---|
@@ -67,6 +67,7 @@ A selection, all still present in upstream 4.39.0:
 | 1.20.5 - 1.21.1 | Receiving a potion | Packet fails to decode | Works |
 | 1.20.5 - 1.20.6 | Enchantments that fit an item | Unbreaking, mending and others missing | Correct |
 | 1.21+ | Soul sand, honey, and trapdoors above ladders | Ignored by physics | Like vanilla |
+| 1.9+ | Reading block light near a lamp | Wrong for 1,864 of 2,022 blocks | Like vanilla |
 | 1.8 | Reading a dropped item | Throws | Works |
 | 1.8 - 1.12 | Breaking mushroom blocks (1.8+) and fence gates (1.11+) | Treated as instant, so the server refuses | Like vanilla |
 
@@ -76,7 +77,7 @@ The fork also fixes anvils, boats, signed chat on joining, proxy switches, telep
 
 | Module | What the fork changes |
 |---|---|
-| [minecraft-data](https://github.com/HYPExMon5ter/minecraft-data/tree/support/java-26.4) | Data for 26.2 to 26.4; corrected blocks, tools and packets |
+| [minecraft-data](https://github.com/HYPExMon5ter/minecraft-data) | Data for 26.2 to 26.4; corrected blocks, tools and packets |
 | [node-minecraft-data](https://github.com/HYPExMon5ter/node-minecraft-data) | Packages that data for Node.js |
 | [minecraft-protocol](https://github.com/HYPExMon5ter/node-minecraft-protocol) | 26.4 login, protocol cache, chat fixes |
 | [prismarine-chunk](https://github.com/HYPExMon5ter/prismarine-chunk) | 26.2 to 26.4 chunks, faster loading |

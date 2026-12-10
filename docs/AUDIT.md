@@ -20,13 +20,21 @@ The audit below ends at Java 26.3. Java 26.4 support was added on 2026-12-09/10 
 
 | Dependency | Source for 26.4 |
 |---|---|
-| minecraft-data source | [d215c34](https://github.com/HYPExMon5ter/minecraft-data/commit/d215c34f27c283cbc8267e6bdc2ebb8ef900905c) |
-| node-minecraft-data wrapper | [d8cb657](https://github.com/HYPExMon5ter/node-minecraft-data/commit/d8cb657b5606f5e8f2e5910b251e2aed4df1fe8f), [built data release](https://github.com/HYPExMon5ter/node-minecraft-data/releases/tag/java-26.4-data-1) (SHA-256 `178c658f5a3383c442a30c530d8784bf15278cde1efcbbc70ec11536712dd82c`) |
-| minecraft-protocol | [e36fb07](https://github.com/HYPExMon5ter/node-minecraft-protocol/commit/e36fb07a1c2f501a5c4359e7a1f120f6be9d46b3) |
-| prismarine-chunk | [a86b539](https://github.com/HYPExMon5ter/prismarine-chunk/commit/a86b539aa4281c460170af781c38a550048d2625) |
-| prismarine-physics | [3627d95](https://github.com/HYPExMon5ter/prismarine-physics/commit/3627d955a0fb9b0b4adcfc3d8377fd8ec67271ab) |
-| prismarine-item | [bef51c2](https://github.com/HYPExMon5ter/prismarine-item/commit/bef51c28fd6cef45cf2d2d7afe1a1156a9deaeb2) |
+| minecraft-data source | [2009eed](https://github.com/HYPExMon5ter/minecraft-data/commit/2009eedd79879497172ddccc63530f1a65aefef1) |
+| node-minecraft-data wrapper | [e521b78](https://github.com/HYPExMon5ter/node-minecraft-data/commit/e521b789483c9eca54f9f38a2117736a0fd94a21), [built data release](https://github.com/HYPExMon5ter/node-minecraft-data/releases/tag/java-26.4-data-2) (SHA-256 `6f48b163bc2ff806a9ade27519b1b4a37b126863ffc315bef0ee00037ab43095`) |
+| minecraft-protocol | [303cfaa](https://github.com/HYPExMon5ter/node-minecraft-protocol/commit/303cfaafe98b050e3cea81799a2d3cda5c18f7be) |
+| prismarine-chunk | [37cd3dc](https://github.com/HYPExMon5ter/prismarine-chunk/commit/37cd3dc9d1161e826325045a485c91b76efe1cb4) |
+| prismarine-physics | [ce63b8a](https://github.com/HYPExMon5ter/prismarine-physics/commit/ce63b8ad609df009ae52f0d113c6089c0a489bcd) |
+| prismarine-item | [278b635](https://github.com/HYPExMon5ter/prismarine-item/commit/278b6359c2306eece28f905e8d1d96f2c22297b3) |
 | prismarine-windows | [55f006e](https://github.com/HYPExMon5ter/prismarine-windows/commit/55f006e055cb960f586fda1a35c7ac59927b5844) |
+
+On 2026-12-10 upstream's `master` was merged into Mineflayer, minecraft-data, node-minecraft-data, prismarine-chunk and prismarine-physics; the others had nothing new. Checked on vanilla servers with those merges:
+
+- Block light around a lamp matched vanilla on 14 versions from 1.9.4 to 26.4. With the light order of the previous prismarine-chunk, 1,864 of 2,022 sampled blocks were wrong on each.
+- `/give` items with instrument, jukebox song, trim material, banner pattern, damage, shield and variant components decoded on 1.21.5, 1.21.8, 1.21.11 and 26.1–26.4. On 26.1–26.3 the fork corrects these itself; upstream's data still has the 1.21 layouts.
+- The full matrix passed: 62 of 62 suites on 31 versions.
+
+Kept from the fork where the two differ: scoreboard titles as strings, the block materials read from the vanilla tags, and version ranges in the physics features.
 
 The rest of this section records the sources of the 26.3 audit.
 
