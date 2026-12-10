@@ -1,6 +1,6 @@
 # Mineflayer
 
-This fork adds Java Edition 26.2 and 26.3 support and a compatibility/reliability audit on top of upstream commit `7b4bb8d2`. See the [audit report](AUDIT.md) for test evidence, dependency pins, limitations and upstream attribution, and the [upstream triage](UPSTREAM-TRIAGE.md) for the reviewed issue/PR inventory.
+This fork adds Java Edition 26.2, 26.3 and 26.4 support and a compatibility/reliability audit on top of upstream commit `7b4bb8d2`. See the [audit report](AUDIT.md) for test evidence, dependency pins, limitations and upstream attribution, and the [upstream triage](UPSTREAM-TRIAGE.md) for the reviewed issue/PR inventory.
 
 Install this fork with Node.js 22 or newer and Git:
 
@@ -27,7 +27,7 @@ First time using Node.js? You may want to start with the [tutorial](tutorial.md)
 
 ## Features
 
- * Supports Minecraft Java 1.8 to 26.3; the exact 30 tested versions are listed in `lib/version.js`. <!--version-->
+ * Supports Minecraft Java 1.8 to 26.4; the exact 31 tested versions are listed in `lib/version.js`. <!--version-->
  * Entity knowledge and tracking.
  * Block knowledge. You can query the world around you. Milliseconds to find any block.
  * Physics and movement - handle all bounding boxes

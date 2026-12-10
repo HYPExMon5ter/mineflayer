@@ -2442,6 +2442,64 @@ for (const supportedVersion of require('./common/versions').getTestVersions()) {
         assert.ok(Math.abs(entity.pitch + Math.PI / 2) < 1e-6, `relative pitch is clamped to 90 degrees: ${entity.pitch}`)
       })
 
+      describe('26.4 entity packets', () => {
+        let client
+        let entity
+        beforeEach(async function () {
+          if (!registry.version['>=']('26.4')) {
+            this.skip()
+            return
+          }
+          client = (await once(server, 'playerJoin'))[0]
+          const spawned = once(bot, 'entitySpawn')
+          client.write('login', bot.test.generateLoginPacket())
+          client.write('spawn_entity', {
+            entityId: 8,
+            objectUUID: '00112233-4455-6677-8899-aabbccddeeff',
+            type: registry.entitiesByName.zombie.id,
+            x: 10,
+            y: 11,
+            z: 12,
+            yaw: 0,
+            pitch: 0,
+            headPitch: 0,
+            velocity: { x: 0, y: 0, z: 0 },
+            objectData: 0
+          })
+          entity = (await spawned)[0]
+        })
+
+        it('adds the add_entity_motion impulse to the current velocity', async () => {
+          const impulse = { x: 0.5, y: 1.25, z: -0.75 }
+          const assertVelocity = (velocity, expected) => assert.ok(velocity.distanceTo(expected) < 1e-3, `${velocity} is not ${expected}`)
+          bot.entity.velocity.set(0.25, -0.5, 1)
+          entity.velocity.set(-1, 0, 0.5)
+          const received = onceWithCleanup(bot._client, 'add_entity_motion', { checkCondition: packet => packet.entityId === bot.entity.id })
+          client.write('add_entity_motion', { entityId: 99, impulse })
+          client.write('add_entity_motion', { entityId: 8, impulse })
+          client.write('add_entity_motion', { entityId: bot.entity.id, impulse })
+          await received
+          assertVelocity(bot.entity.velocity, vec3(0.75, 0.75, 0.25))
+          assertVelocity(entity.velocity, vec3(-0.5, 1.25, -0.25))
+          assert.strictEqual(bot.entities[99], undefined, 'an unknown entity is ignored, not created')
+        })
+
+        it('takes the head yaw from sync_entity_position', async () => {
+          const sync = async (packet) => {
+            const moved = once(bot, 'entityMoved')
+            client.write('sync_entity_position', { entityId: 8, yaw: 90, pitch: 0, onGround: true, ...packet })
+            await moved
+          }
+          await sync({ positionType: 'linear', x: 1, y: 2, z: 3, headYaw: 45 })
+          assert.deepStrictEqual(entity.position, vec3(1, 2, 3))
+          assert.ok(Math.abs(entity.yaw - Math.PI / 2) < 1e-6, `${entity.yaw}`)
+          assert.ok(Math.abs(entity.headYaw - Math.PI * 3 / 4) < 1e-6, `${entity.headYaw}`)
+          await sync({ positionType: 'stepped', steps: [{ x: 4, y: 5, z: 6, tickOffset: 2 }], startImmediately: true, headYaw: 180 })
+          assert.deepStrictEqual(entity.position, vec3(4, 5, 6))
+          assert.ok(Math.abs(entity.headYaw) < 1e-6, `${entity.headYaw}`)
+        })
+      })
+
       it('\'itemDrop\' event', function (done) {
         const itemData = {
           itemId: 149,

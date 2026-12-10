@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - audit/java-26.3
+      - support/java-26.4
   pull_request:
   workflow_dispatch:
 

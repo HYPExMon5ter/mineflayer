@@ -35,6 +35,18 @@ describe('audit regressions', () => {
     assert.deepStrictEqual(bot.packets, [{ name: 'close_window', params: { windowId: 8 } }])
   })
 
+  it('opens a chest above a jukebox as a container, but not the jukebox itself', async () => {
+    class Block { constructor (name) { this.name = name } }
+    const bot = makeBot('26.3')
+    const window = { type: 'minecraft:jukebox' }
+    const opened = []
+    bot.openBlock = async block => { opened.push(block.name); return window }
+    require('../lib/plugins/chest')(bot)
+    assert.strictEqual(await bot.openContainer(new Block('chest')), window)
+    await assert.rejects(bot.openContainer(new Block('jukebox')), /neither a block nor an entity/)
+    assert.deepStrictEqual(opened, ['chest'])
+  })
+
   it('reconciles passengers and clears all relationships before dismount events', () => {
     for (const version of ['1.9.4', '26.3']) {
       const bot = makeBot(version)
