@@ -20,12 +20,12 @@ The audit below ends at Java 26.3. Java 26.4 support was added on 2026-12-09/10 
 
 | Dependency | Source for 26.4 |
 |---|---|
-| minecraft-data source | [2009eed](https://github.com/HYPExMon5ter/minecraft-data/commit/2009eedd79879497172ddccc63530f1a65aefef1) |
-| node-minecraft-data wrapper | [e521b78](https://github.com/HYPExMon5ter/node-minecraft-data/commit/e521b789483c9eca54f9f38a2117736a0fd94a21), [built data release](https://github.com/HYPExMon5ter/node-minecraft-data/releases/tag/java-26.4-data-2) (SHA-256 `6f48b163bc2ff806a9ade27519b1b4a37b126863ffc315bef0ee00037ab43095`) |
-| minecraft-protocol | [303cfaa](https://github.com/HYPExMon5ter/node-minecraft-protocol/commit/303cfaafe98b050e3cea81799a2d3cda5c18f7be) |
-| prismarine-chunk | [37cd3dc](https://github.com/HYPExMon5ter/prismarine-chunk/commit/37cd3dc9d1161e826325045a485c91b76efe1cb4) |
-| prismarine-physics | [ce63b8a](https://github.com/HYPExMon5ter/prismarine-physics/commit/ce63b8ad609df009ae52f0d113c6089c0a489bcd) |
-| prismarine-item | [278b635](https://github.com/HYPExMon5ter/prismarine-item/commit/278b6359c2306eece28f905e8d1d96f2c22297b3) |
+| minecraft-data source | [25e8fe5](https://github.com/HYPExMon5ter/minecraft-data/commit/25e8fe5b56bf83bf1d65d196df5ebffac8cad50b) |
+| node-minecraft-data wrapper | [c8e1a0b](https://github.com/HYPExMon5ter/node-minecraft-data/commit/c8e1a0b3cb74cc7006e89d930ecfb2e9beaf6fe5), [built data release](https://github.com/HYPExMon5ter/node-minecraft-data/releases/tag/java-26.4-data-3) (SHA-256 `4609ad1c9e3242cfafeced7119b340a4fe33559c376fa138b6c970fdb2f237fa`) |
+| minecraft-protocol | [5df4034](https://github.com/HYPExMon5ter/node-minecraft-protocol/commit/5df4034fb0b5c20dc8c47b5c7ba3cdf31b62b9d1) |
+| prismarine-chunk | [1aa34be](https://github.com/HYPExMon5ter/prismarine-chunk/commit/1aa34be3584690229e27e2aa524d6c7a27cdbf4a) |
+| prismarine-physics | [03854a0](https://github.com/HYPExMon5ter/prismarine-physics/commit/03854a07c6f3468af823b2a4476dd5799e034c9e) |
+| prismarine-item | [11be653](https://github.com/HYPExMon5ter/prismarine-item/commit/11be65382b251451f30876b1c93c1f4f6d772f39) |
 | prismarine-windows | [55f006e](https://github.com/HYPExMon5ter/prismarine-windows/commit/55f006e055cb960f586fda1a35c7ac59927b5844) |
 
 On 2026-12-10 upstream's `master` was merged into Mineflayer, minecraft-data, node-minecraft-data, prismarine-chunk and prismarine-physics; the others had nothing new. Checked on vanilla servers with those merges:
