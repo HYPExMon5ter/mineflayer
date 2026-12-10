@@ -4,9 +4,9 @@ const { onceWithCleanup } = require('../../lib/promise_utils')
 // Digs blocks with a tool vanilla speeds up on them, which digEverything's pickaxe cannot check:
 // - the bot's dig time is what vanilla's formula gives with the tool's vanilla speed, so a tool
 //   missing from the data (a slower dig) fails
-// - the server breaks the block at that time, so a speed the server does not apply (a dig it
-//   refuses or delays) fails; the server accepts a finish from 70% of the progress, so this catches
-//   a speed well above vanilla's, not a small difference
+// - the server breaks the block within that many of its ticks, so a speed the server does not apply
+//   (a dig it refuses or delays further) fails; the server accepts a finish from 70% of the progress,
+//   so this catches a speed well above vanilla's, not a small difference
 // Speeds from the vanilla server: ToolMaterial (wood 2, copper 5), shears 5 on wool, swords 15 on
 // cobweb, and swords break bamboo at once (BambooStalkBlock, from 1.21.5 #sword_instantly_mines).
 const cases = [

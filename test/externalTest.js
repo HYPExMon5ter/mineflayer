@@ -18,6 +18,7 @@ const { getPort } = require('./common/util')
 const { resolveJavaForVersion, getJvmArgsForVersion } = require('./common/javaResolver')
 const { createJobs, runLanes } = require('./common/lanes')
 const { startLatencyProxy } = require('./common/latencyProxy')
+const { selectsTests } = require('./common/mochaArgs')
 const { watchPacketErrors } = require('./common/packetErrors')
 const serverCache = require('./common/serverCache')
 const trace = require('./common/trace')
@@ -50,10 +51,9 @@ const SHARD = parseShard()
 function parseWorkers () {
   const workers = Number(process.env.MC_WORKERS || 1)
   if (!Number.isInteger(workers) || workers < 1) throw new Error(`Invalid MC_WORKERS: ${process.env.MC_WORKERS} (expected a positive integer)`)
-  const selectsTests = process.argv.some(arg => /^(-[gf]|--f?grep)/.test(arg))
   // Without the pregenerated world, the Nether test freezes an old server for longer than tests wait
   const generatesWorld = Boolean(process.env.LEVEL_SEED)
-  return SHARD.total > 1 || selectsTests || generatesWorld ? 1 : workers
+  return SHARD.total > 1 || selectsTests(process.argv) || generatesWorld ? 1 : workers
 }
 const WORKERS = parseWorkers()
 const BOT_NAMES = ['flatbot', ...Array.from({ length: WORKERS - 1 }, (_, i) => `bot${i + 1}`)]

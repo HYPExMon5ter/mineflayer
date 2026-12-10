@@ -159,6 +159,36 @@ describe('test harness infrastructure', () => {
     })
   })
 
+  describe('run-versions options', () => {
+    const { parseOptions, externalShardCount, externalTraceMode } = require('./run-versions')
+
+    for (const selection of [['-g', 'jukebox'], ['-gjukebox'], ['--grep', 'jukebox'], ['--grep=jukebox'], ['-f', 'jukebox'], ['-fjukebox'], ['--fgrep', 'jukebox'], ['--fgrep=jukebox']]) {
+      it(`runs one server for the tests that ${selection.join(' ')} selects`, () => {
+        const options = parseOptions(['--jobs', '2', '--workers', '1', '26.4', '--', ...selection])
+        assert.deepStrictEqual(options.versionArgs, ['26.4'])
+        assert.deepStrictEqual(options.mochaArgs, selection)
+        assert.strictEqual(externalShardCount(options, 1), 1)
+      })
+    }
+
+    it('shards a version whose tests are not selected by title', () => {
+      for (const mochaArgs of [[], ['--', '--forbid-only']]) {
+        assert.strictEqual(externalShardCount(parseOptions(['--jobs', '2', '--workers', '1', '26.4', ...mochaArgs]), 1), 2)
+      }
+    })
+
+    it('keeps full traces with --keep-traces, whatever TRACE_MODE is', () => {
+      process.env.TRACE_MODE = 'ring'
+      assert.strictEqual(externalTraceMode(parseOptions(['--keep-traces'])), 'full')
+      assert.strictEqual(externalTraceMode(parseOptions([])), 'ring')
+      process.env.TRACE_MODE = 'full'
+      assert.strictEqual(externalTraceMode(parseOptions([])), 'full')
+      delete process.env.TRACE_MODE
+      assert.strictEqual(externalTraceMode(parseOptions(['--keep-traces'])), 'full')
+      assert.strictEqual(externalTraceMode(parseOptions([])), 'ring')
+    })
+  })
+
   describe('test lanes', () => {
     const { createJobs, runLanes } = require('./common/lanes')
     const { sleep } = require('../lib/promise_utils')

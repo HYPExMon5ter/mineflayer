@@ -10,14 +10,15 @@
 //   --jobs N                   most external suites (vanilla servers) at once (default: two per
 //                              3 CPUs, up to 14); fewer run while memory is short
 //   --workers N                bots that share each server and run its tests at the same time
-//                              (default: MC_WORKERS, else 4); 1 with mocha's --grep or with shards
+//                              (default: MC_WORKERS, else 4); 1 with mocha's --grep or --fgrep, or with shards
 //   --shards auto|N            split each external version across N isolated servers (default: auto,
 //                              up to 4 shards when fewer versions than --jobs are requested and
 //                              --workers is 1)
 //   --internal-jobs N          internal suites at once (default: one per CPU)
 //   --no-pool                  run each internal suite in a process of its own
 //   --logs DIR                 where logs, durations and traces go (default test-results)
-//   --keep-traces              keep the full packet traces of passing external suites too
+//   --keep-traces              keep the full packet traces of passing external suites too, whatever
+//                              TRACE_MODE is
 // Versions default to MC_VERSION, else every tested version.
 //
 // Each suite writes <logs>/<suite>-<version>.log and durations-<suite>-<version>.json; an
@@ -32,6 +33,7 @@ const { fork, spawn } = require('child_process')
 const { parseArgs } = require('util')
 const { testedVersions } = require('../lib/version')
 const { getHeapBudgetMb } = require('./common/javaResolver')
+const { selectsTests } = require('./common/mochaArgs')
 
 const SUITES = ['internal', 'external']
 
@@ -85,6 +87,18 @@ function parseOptions (argv) {
     versionArgs: positionals.slice(0, positionals.length - mochaArgs.length),
     mochaArgs
   }
+}
+
+// How many servers the tests of an external version are split across
+function externalShardCount ({ shards, workers, limits, mochaArgs }, versionCount) {
+  if (shards !== 'auto') return shards
+  if (selectsTests(mochaArgs) || workers > 1 || versionCount >= limits.external) return 1
+  return Math.max(1, Math.min(4, Math.floor(limits.external / versionCount)))
+}
+
+// --keep-traces asks for the full traces, which a TRACE_MODE in the environment must not override
+function externalTraceMode ({ keepTraces }) {
+  return keepTraces ? 'full' : process.env.TRACE_MODE ?? 'ring'
 }
 
 // Processes that each run one internal suite at a time, started as needed and then reused. A
@@ -153,15 +167,8 @@ function main () {
   const mocha = require.resolve('mocha/bin/mocha.js')
   const started = Date.now()
   const secondsSince = since => (Date.now() - since) / 1000
-  const hasGrep = options.mochaArgs.some(arg => arg === '-g' || arg === '--grep' || arg.startsWith('--grep='))
   const workers = createWorkerPool()
   let maxConcurrent = 0
-
-  function externalShardCount () {
-    if (options.shards !== 'auto') return options.shards
-    if (hasGrep || options.workers > 1 || versions.length >= options.limits.external) return 1
-    return Math.max(1, Math.min(4, Math.floor(options.limits.external / versions.length)))
-  }
 
   async function run (suite, version, shard) {
     const sharded = shard.total > 1
@@ -177,8 +184,8 @@ function main () {
       const env = { ...process.env, MC_VERSION: version, DURATIONS: durationsFile }
       if (suite === 'external') {
         env.TRACE = trace
+        env.TRACE_MODE = externalTraceMode(options)
         env.MC_WORKERS = String(options.workers)
-        if (!options.keepTraces) env.TRACE_MODE ??= 'ring'
       }
       if (sharded) env.MC_SHARD = `${shard.index}/${shard.total}`
       const args = [mocha, '--reporter', path.join(__dirname, 'common/durationsReporter.js'), '--exit', path.join(__dirname, `${suite}Test.js`), ...options.mochaArgs]
@@ -201,7 +208,7 @@ function main () {
   }
 
   async function runSuite (suite) {
-    const shards = suite === 'external' ? externalShardCount() : 1
+    const shards = suite === 'external' ? externalShardCount(options, versions.length) : 1
     const queue = newestFirst.flatMap(version => Array.from({ length: shards }, (_, i) => ({
       version,
       shard: { index: i + 1, total: shards },
@@ -274,6 +281,8 @@ function main () {
     process.exitCode = failed.length ? 1 : 0
   })
 }
+
+module.exports = { parseOptions, externalShardCount, externalTraceMode }
 
 // mocha's default spec (test/*.js) loads this file too when it is given no files
 if (require.main === module) main()

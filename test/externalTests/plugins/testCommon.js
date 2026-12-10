@@ -49,6 +49,7 @@ function inject (bot, wrap, originX = 0) {
   bot.test.setInventorySlot = setInventorySlot
   bot.test.placeBlock = placeBlock
   bot.test.runExample = runExample
+  bot.test.connectionsCanStall = connectionsCanStall
   bot.test.tellAndListen = tellAndListen
   bot.test.selfKill = selfKill
   bot.test.killEntity = killEntity
@@ -387,12 +388,15 @@ function inject (bot, wrap, originX = 0) {
   }
 
   async function waitForServerTick () {
-    const start = await gameTime()
+    await waitForGameTime(await gameTime() + 1)
+  }
+
+  async function waitForGameTime (time) {
     for (let attempt = 0; attempt < 100; attempt++) {
+      if (await gameTime() >= time) return
       await bot.waitForTicks(1)
-      if (await gameTime() !== start) return
     }
-    throw new Error('the server game time did not advance')
+    throw new Error(`the server did not reach game time ${time}`)
   }
 
   // /tick, which changes how fast the server ticks, came with 1.20.3. Before it, these do nothing.
@@ -420,7 +424,9 @@ function inject (bot, wrap, originX = 0) {
   // you need to be in creative mode for this to work
   async function setInventorySlot (targetSlot, item) {
     assert(item === null || item.name !== 'unknown', `item should not be unknown ${JSON.stringify(item)}`)
-    return bot.creative.setInventorySlot(targetSlot, item)
+    // By default bot.creative takes the slot as set after 400 ms without the server's confirmation. A
+    // busy server can be silent for longer, and refuses the slot if a test leaves creative meanwhile.
+    return bot.creative.setInventorySlot(targetSlot, item, timeout)
   }
 
   async function teleport (position) {
@@ -485,6 +491,10 @@ function inject (bot, wrap, originX = 0) {
       bot.test.dumpMarker(message)
       return runExampleOnce(file, username, run)
     }
+  }
+
+  function connectionsCanStall () {
+    return bot.registry.isNewerOrEqualTo('1.12') && bot.registry.isOlderThan('1.20.2')
   }
 
   // Player metadata key of the skin parts (the client settings the server broadcasts) on the
@@ -563,7 +573,7 @@ function inject (bot, wrap, originX = 0) {
       await Promise.race([Promise.all([detectChildJoin(), runExampleOnReady()]), childDied])
     } catch (err) {
       console.log(err)
-      err.stalledConnection = bot.registry.isNewerOrEqualTo('1.12') && !bot.registry.isNewerOrEqualTo('1.20.2') &&
+      err.stalledConnection = connectionsCanStall() &&
         /Timeout waiting for \d+ chunks to load/.test(childOutput) && childEntity !== undefined && !childEntity.metadata?.[skinPartsKey()]
       return closeExample(err)
     }
@@ -576,19 +586,27 @@ function inject (bot, wrap, originX = 0) {
   // and the late break would remove that block. From 1.19 the server acknowledges each digging
   // packet's sequence once handled; earlier servers handle commands and digging packets in order, so
   // a command round trip is enough. A block the server kept has been resent by then.
+  // bot.dig times the dig on its own clock, but the server counts its ticks. A lagging server has run
+  // fewer of them when the finish arrives, finds it too early and breaks the block once it has run the
+  // rest. So a server that is behind gets until it has run the ticks of the dig time, and one that
+  // kept up, but digs slower than the bot expects, gets no more time.
   async function digChecked (position, blockName) {
     const acknowledgements = digAcknowledgements()
-    await bot.dig(bot.blockAt(position))
+    const block = bot.blockAt(position)
+    await bot.lookAt(position.offset(0.5, 0.5, 0.5)) // as bot.dig does, which now starts at once
+    const digTicks = bot.digTime(block) / 50
+    const [, startedAt] = await Promise.all([bot.dig(block, 'ignore'), gameTime()])
+    await acknowledgements?.handled()
+    const endsAt = startedAt + digTicks
+    // The bot learns of the break a tick later, and 26.x can be a tick late in handling the start
+    if (await gameTime() < endsAt) await waitForGameTime(endsAt + 1)
     if (acknowledgements) {
-      await acknowledgements.handled()
       // A break the server found too fast is delayed without a block update, and the bot keeps its
       // prediction, so ask the server whether the block is still there.
       const feedback = onceWithCleanup(bot, 'messagestr', { timeout, checkCondition: message => /^Test (passed|failed)/.test(message) })
       bot.chat(`/execute unless block ${position.x} ${position.y} ${position.z} minecraft:${blockName}`)
       const [result] = await feedback
       assert.match(result, /^Test passed/, `the server still has ${blockName} after the dig`)
-    } else {
-      await awaitCommandsProcessed(`dug ${blockName}`)
     }
     assert.notStrictEqual(bot.blockAt(position).name, blockName)
   }
