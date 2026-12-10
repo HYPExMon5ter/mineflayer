@@ -9,12 +9,26 @@ The public Mineflayer API is retained apart from the additions and deliberate be
 Use Node.js 22 or newer and Git. From an application:
 
 ```sh
-npm install github:HYPExMon5ter/mineflayer#audit/java-26.3
+npm install github:HYPExMon5ter/mineflayer
 ```
 
 Pin a commit rather than the moving branch for deployment. Companion dependencies are pinned in `package.json` to commits, and minecraft-data to a built release archive because a Git install with scripts disabled does not include its generated data/submodule contents. Companion packages also pin the same data archive: root `overrides` alone do not propagate when Mineflayer is installed as a dependency.
 
 The committed `npm-shrinkwrap.json` makes installs of this checkout (`npm ci`, CI) reproducible. It is deliberately not part of the package: the `files` allowlist excludes it (verified with `npm pack --dry-run`), so an application resolves Mineflayer's transitive dependencies through its own lockfile instead of being frozen to this graph, and keeps receiving their fixes. Packaging explicitly includes source, declarations, documentation and examples, excluding test worlds, downloaded server jars and local account data.
+
+The audit below ends at Java 26.3. Java 26.4 support was added on 2026-12-09/10 and pins these sources:
+
+| Dependency | Source for 26.4 |
+|---|---|
+| minecraft-data source | [d215c34](https://github.com/HYPExMon5ter/minecraft-data/commit/d215c34f27c283cbc8267e6bdc2ebb8ef900905c) |
+| node-minecraft-data wrapper | [d8cb657](https://github.com/HYPExMon5ter/node-minecraft-data/commit/d8cb657b5606f5e8f2e5910b251e2aed4df1fe8f), [built data release](https://github.com/HYPExMon5ter/node-minecraft-data/releases/tag/java-26.4-data-1) (SHA-256 `178c658f5a3383c442a30c530d8784bf15278cde1efcbbc70ec11536712dd82c`) |
+| minecraft-protocol | [e36fb07](https://github.com/HYPExMon5ter/node-minecraft-protocol/commit/e36fb07a1c2f501a5c4359e7a1f120f6be9d46b3) |
+| prismarine-chunk | [a86b539](https://github.com/HYPExMon5ter/prismarine-chunk/commit/a86b539aa4281c460170af781c38a550048d2625) |
+| prismarine-physics | [3627d95](https://github.com/HYPExMon5ter/prismarine-physics/commit/3627d955a0fb9b0b4adcfc3d8377fd8ec67271ab) |
+| prismarine-item | [bef51c2](https://github.com/HYPExMon5ter/prismarine-item/commit/bef51c28fd6cef45cf2d2d7afe1a1156a9deaeb2) |
+| prismarine-windows | [55f006e](https://github.com/HYPExMon5ter/prismarine-windows/commit/55f006e055cb960f586fda1a35c7ac59927b5844) |
+
+The rest of this section records the sources of the 26.3 audit.
 
 A Git commit pin is content-addressed; a GitHub release asset is not, because the fork owner can replace it. The tested minecraft-data archive `minecraft-data-3.117.0.tgz` of release `java-26.3-data-12` has SHA-256 `f3b50a03f1fb634197d160269a5a8dcd8508615829b66518b83eba0b9ec7fbd0` (npm integrity `sha512-3Z5D/W6wrqobMzXAeMiV+kPtYtg8q7+wgC5L48YGDbdtp2eNtj++7TnILZu/COg6EaOPMMR3AxGNEsi4Bbs5VQ==`, recorded in the shrinkwrap). The asset downloaded on 2026-10-27 matched both, and is byte-identical to the archive built locally and tested before publishing; it differs from `data-11` only in the 1.20.5–1.21.1 potion item component (see [Potion items on 1.20.5–1.21.1](#potion-items-on-1205121)). Earlier releases (`data-2` to `data-11`) remain published but are superseded. An application's lockfile records the integrity of the archive it first installed and rejects a later replacement; verify the hash before that first install if it matters.
 

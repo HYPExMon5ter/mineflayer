@@ -1,17 +1,93 @@
 # Mineflayer
 
-This fork adds Java Edition 26.2, 26.3 and 26.4 support and a compatibility/reliability audit on top of upstream commit `7b4bb8d2`. See the [audit report](AUDIT.md) for test evidence, dependency pins, limitations and upstream attribution, and the [upstream triage](UPSTREAM-TRIAGE.md) for the reviewed issue/PR inventory.
-
-Install this fork with Node.js 22 or newer and Git:
+Create Minecraft bots in JavaScript, on Minecraft Java **1.8 to 26.4**. This is a fork of [PrismarineJS/mineflayer](https://github.com/PrismarineJS/mineflayer) that is three Minecraft versions ahead, starts bots faster, and fixes bugs found by testing against real vanilla servers. It keeps the same API, apart from these [intentional changes](AUDIT.md#intentional-api-changes).
 
 ```bash
-npm install github:HYPExMon5ter/mineflayer#audit/java-26.3
+npm install github:HYPExMon5ter/mineflayer
 ```
 
-For reproducible application builds, replace the branch name with the desired commit SHA and keep your application's lockfile. The fork uses immutable companion-fork commits and a built minecraft-data release archive; a normal `npm install mineflayer` installs the upstream npm package instead.
+You need Node.js 22 or newer and Git. `npm install mineflayer` installs the upstream package instead. For reproducible builds, add `#<commit SHA>` and keep your lockfile.
 
-[![NPM version](https://img.shields.io/npm/v/mineflayer.svg?color=success&label=npm%20package&logo=npm)](https://www.npmjs.com/package/mineflayer)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/HYPExMon5ter/mineflayer/ci.yml.svg?branch=audit%2Fjava-26.3&label=CI&logo=github&logoColor=lightgrey)](https://github.com/HYPExMon5ter/mineflayer/actions?query=workflow%3A%22CI%22)
+## This fork compared with upstream
+
+Compared with upstream 4.39.0, the latest release on 2026-12-10.
+
+| | Upstream 4.39.0 | This fork |
+|---|---|---|
+| Newest Minecraft version | 26.1 | **26.4** |
+| Minecraft 26.2, 26.3, 26.4 | `unsupported protocol version` | **Supported** |
+| Versions tested | 28 | **31** |
+| Start a bot and log in (26.1) | 1,165 ms | **745 ms** |
+| Memory of one bot (26.1) | 159 MB | **120 MB** |
+| Run the whole test suite | 39 min 54 s | **2 min 57 s** |
+
+### Faster bots
+
+Median of 12 runs, from starting Node.js to the bot's `login` event on a local vanilla server. Memory is the process's resident memory three seconds after spawning.
+
+| Minecraft | Login, upstream | Login, fork | | Memory, upstream | Memory, fork | |
+|---|---:|---:|---:|---:|---:|---:|
+| 1.8.8 | 641 ms | 385 ms | **-40%** | 154 MB | 138 MB | **-10%** |
+| 1.16.5 | 681 ms | 446 ms | **-35%** | 123 MB | 116 MB | **-6%** |
+| 1.21.4 | 874 ms | 487 ms | **-44%** | 145 MB | 117 MB | **-19%** |
+| 26.1 | 1,165 ms | 745 ms | **-36%** | 159 MB | 120 MB | **-25%** |
+
+The gains come from loading modules only when they are used, keeping compiled protocols on disk between runs, and sending packets without delay (`TCP_NODELAY`). The first run of each version has to compile its protocol: without that cache, login on 26.1 takes 1,004 ms.
+
+### Faster tests
+
+| Suite | Upstream | This fork | |
+|---|---:|---:|---:|
+| Everything | 39 min 54 s for 28 versions, 2,291 tests passing | 2 min 57 s for 31 versions, 5,029 tests passing | **13.5x faster** |
+| Vanilla server, 1.8.8 | 82 s, 55 tests | 26 s, 72 tests | **3.2x faster** |
+| Vanilla server, 1.16.5 | 76 s, 55 tests | 28 s, 72 tests | **2.7x faster** |
+| Vanilla server, 1.21.4 | 87 s, 55 tests | 21 s, 75 tests | **4.2x faster** |
+
+Several bots share each server, each in its own area, and many versions run at once. Servers are tuned to use less memory, worlds are reused, and waits follow server events instead of fixed delays. Packet traces, 34 to 98 MB per version upstream, are only written for a failed test.
+
+Measured on one PC (Ryzen 9 3900X, 32 GB RAM, Windows 11, Node.js 24), so your times will differ. Upstream runs its versions one after another. Its full run had 10 failures here, one caused by our measuring setup; a test that waits for a timeout adds to its time.
+
+### Newer Minecraft versions
+
+| Version | What it needed |
+|---|---|
+| 26.2 | New protocol and data, session IDs at login, reordered team packets |
+| 26.3 | New movement, digging, arm swing and teleport packets, new sign items, and renumbered sounds, particles and items |
+| 26.4 | New X25519 login encryption, biomes for every block, knockback packets, the jukebox window, new liquid physics |
+
+### Bugs fixed
+
+A selection, all still present in upstream 4.39.0:
+
+| Versions | Bug | Upstream | This fork |
+|---|---|---|---|
+| 1.20.5+ | Digging iron ore with a diamond pickaxe | 4,550 ms | 600 ms |
+| 1.21.4 | Cutting a cobweb with a diamond sword | 6,000 ms | 400 ms |
+| 1.20.5+ | Setting an item's name or enchantments | Not sent to the server | Sent |
+| 1.20.5 - 1.21.1 | Receiving a potion | Packet fails to decode | Works |
+| 1.20.5 - 1.20.6 | Enchantments that fit an item | Unbreaking, mending and others missing | Correct |
+| 1.21+ | Soul sand, honey, and trapdoors above ladders | Ignored by physics | Like vanilla |
+| 1.8 | Reading a dropped item | Throws | Works |
+| 1.8 - 1.12 | Breaking mushroom blocks (1.8+) and fence gates (1.11+) | Treated as instant, so the server refuses | Like vanilla |
+
+The fork also fixes anvils, boats, signed chat on joining, proxy switches, teleports and death while joining. The [audit report](AUDIT.md) lists every change with its evidence and the remaining limitations, and the [upstream triage](UPSTREAM-TRIAGE.md) covers the 436 issues and 118 pull requests that were reviewed.
+
+### Forked modules
+
+| Module | What the fork changes |
+|---|---|
+| [minecraft-data](https://github.com/HYPExMon5ter/minecraft-data/tree/support/java-26.4) | Data for 26.2 to 26.4; corrected blocks, tools and packets |
+| [node-minecraft-data](https://github.com/HYPExMon5ter/node-minecraft-data) | Packages that data for Node.js |
+| [minecraft-protocol](https://github.com/HYPExMon5ter/node-minecraft-protocol) | 26.4 login, protocol cache, chat fixes |
+| [prismarine-chunk](https://github.com/HYPExMon5ter/prismarine-chunk) | 26.2 to 26.4 chunks, faster loading |
+| [prismarine-physics](https://github.com/HYPExMon5ter/prismarine-physics) | 26.2 to 26.4 physics, 1.21+ fixes |
+| [prismarine-item](https://github.com/HYPExMon5ter/prismarine-item) | Item edits on 1.20.5+ |
+| [prismarine-windows](https://github.com/HYPExMon5ter/prismarine-windows) | 26.4 jukebox window |
+
+## Mineflayer
+
+[![NPM version](https://img.shields.io/npm/v/mineflayer.svg?color=success&label=upstream%20npm%20package&logo=npm)](https://www.npmjs.com/package/mineflayer)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/HYPExMon5ter/mineflayer/ci.yml.svg?branch=master&label=CI&logo=github&logoColor=lightgrey)](https://github.com/HYPExMon5ter/mineflayer/actions?query=workflow%3A%22CI%22)
 [![Try it on gitpod](https://img.shields.io/static/v1.svg?label=try&message=on%20gitpod&color=brightgreen&logo=gitpod)](https://gitpod.io/#https://github.com/PrismarineJS/mineflayer)
 [![Open In Colab](https://img.shields.io/static/v1.svg?label=open&message=on%20colab&color=blue&logo=google-colab)](https://colab.research.google.com/github/PrismarineJS/mineflayer/blob/master/docs/mineflayer.ipynb)
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/PrismarineJS)](https://github.com/sponsors/PrismarineJS)
@@ -45,10 +121,10 @@ First time using Node.js? You may want to start with the [tutorial](tutorial.md)
 
 ## Installation
 
-For the upstream npm release, first install Node.js >= 22 from [nodejs.org](https://nodejs.org/) then:
+First install Git and Node.js >= 22 from [nodejs.org](https://nodejs.org/), then:
 
 ```bash
-npm install mineflayer
+npm install github:HYPExMon5ter/mineflayer
 ```
 
 To update mineflayer (or any Node.js) package and its dependencies, use 
