@@ -36,8 +36,8 @@ describe('action packet wire compatibility', function () {
     assert.strictEqual(lookups, 1)
     entityAction(bot, 'stop_sprinting')
     assert.strictEqual(lookups, 2)
-    const legacy = require('prismarine-registry')('1.12.2')
-    assert.strictEqual(entityAction({ registry: legacy }, 'start_sprinting'), 3)
+    const withoutNames = { protocol: { play: { toServer: { types: {} } } } }
+    assert.strictEqual(entityAction({ registry: withoutNames }, 'start_sprinting'), 3)
     assert.strictEqual(entityAction(bot, 'start_sprinting'), first)
   })
 })

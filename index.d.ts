@@ -819,7 +819,7 @@ export class ScoreBoard {
 
   constructor (packet: object);
 
-  setTitle (title: string): void;
+  setTitle (title: string | object): void;
 
   add(name: string, value: number, display?: string | object): ScoreBoardItem;
 
