@@ -1,6 +1,5 @@
 const assert = require('assert')
-const { Vec3 } = require('vec3')
-const { once } = require('../../lib/promise_utils')
+const { once, onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = () => {
   const tests = []
@@ -9,8 +8,8 @@ module.exports = () => {
     tests[name] = f
   }
 
-  // the block the tests place, one block east of the bot's spawn point
-  const target = bot => new Vec3(1, bot.test.groundY, 0)
+  // the block the tests place, one block east of the bot
+  const target = bot => bot.entity.position.floored().offset(1, 0, 0)
 
   async function holdDirt (bot) {
     const Item = require('prismarine-item')(bot.registry)
@@ -19,7 +18,7 @@ module.exports = () => {
 
   async function expectRefusal (bot, placement, item) {
     const start = Date.now()
-    await assert.rejects(placement, new RegExp(`^Error: Server refused to place ${item} at \\(\\d+, -?\\d+, \\d+\\): the block is still air$`))
+    await assert.rejects(placement, new RegExp(`^Error: Server refused to place ${item} at \\(-?\\d+, -?\\d+, -?\\d+\\): the block is still air$`))
     assert(Date.now() - start < 2000, `refused placement took ${Date.now() - start}ms to surface`)
   }
 
@@ -38,17 +37,18 @@ module.exports = () => {
     await holdDirt(bot)
     const name = bot.supportFeature('entityNameUpperCaseNoUnderscore') ? 'ArmorStand' : 'armor_stand'
     const { x, y, z } = target(bot)
-    const spawned = once(bot, 'entitySpawn')
+    const spawned = onceWithCleanup(bot, 'entitySpawn', { timeout: 20000, checkCondition: entity => /^armor_?stand$/i.test(entity.name) })
     bot.chat(`/summon ${name} ${x + 0.5} ${y} ${z + 0.5}`)
-    await spawned
+    const [armorStand] = await spawned
 
     // only the server knows the block is occupied, so the client sends the
     // placement and the refusal has to come from the server's reply
     await expectRefusal(bot, bot.test.placeBlock(36, target(bot)), 'dirt')
     assert.strictEqual(bot.blockAt(target(bot)).name, 'air')
 
-    const gone = once(bot, 'entityGone')
-    bot.chat(`/kill @e[type=${name}]`)
+    const gone = onceWithCleanup(bot, 'entityGone', { timeout: 20000, checkCondition: entity => entity.id === armorStand.id })
+    const nearby = bot.registry.isOlderThan('1.13') ? 'r=32' : 'distance=..32'
+    bot.chat(`/kill @e[type=${name},${nearby}]`)
     await gone
     await bot.test.placeBlock(36, target(bot))
     assert.strictEqual(bot.blockAt(target(bot)).name, 'dirt')

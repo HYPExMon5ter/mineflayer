@@ -12,11 +12,12 @@ module.exports = () => async (bot) => {
     })
     bot.chat(`/op ${name}`) // to counteract spawn protection
     await opped
+    // The flight takes over 3 s, and twice that when other suites keep the machine busy
     await bot.test.tellAndListen(name, 'fly', (message) => {
       if (message !== 'My flight was amazing !') {
         assert.fail(`Unexpected message: ${message}`) // error
       }
       return true // stop listening
-    })
+    }, 15000)
   })
 }

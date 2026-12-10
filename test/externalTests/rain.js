@@ -2,17 +2,19 @@ const assert = require('assert')
 const { once } = require('../../lib/promise_utils')
 
 module.exports = () => async (bot) => {
-  if (bot.isRaining) {
-    bot.test.sayEverywhere('/weather clear')
-    await once(bot, 'rain')
+  // The rain gets 1% stronger or weaker per tick. The server announces that it started or stopped at
+  // 20%, which is all a bot goes by that last heard of the rain before it changed dimension.
+  async function setWeather (weather, ticks) {
+    const changed = once(bot, 'rain')
+    bot.test.sayEverywhere(`/weather ${weather}`)
+    await bot.test.sprintTicks(ticks)
+    await changed
   }
+
+  if (bot.isRaining) await setWeather('clear', 100)
   assert.strictEqual(bot.isRaining, false)
-  bot.test.sayEverywhere('/weather rain')
-
-  await once(bot, 'rain')
+  await setWeather('rain', 25)
   assert.strictEqual(bot.isRaining, true)
-  bot.test.sayEverywhere('/weather clear')
-
-  await once(bot, 'rain')
+  await setWeather('clear', 25)
   assert.strictEqual(bot.isRaining, false)
 }

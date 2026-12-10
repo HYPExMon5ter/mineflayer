@@ -1,6 +1,6 @@
 const assert = require('assert')
 const { onceWithCleanup } = require('../../lib/promise_utils')
-const bed = require('./bed')
+const { placeBed } = require('./bed')
 
 // A dropped item that outlives its test is picked up in a later one, which then finds it in a slot
 // it set (see removeAllDrops in plugins/testCommon.js)
@@ -16,7 +16,7 @@ module.exports = () => {
     // From 1.13 the reset's fill removes one half of the bed, and the other half breaks and drops the
     // bed item (older servers break it without a drop)
     'removes the item its own fills drop': async (bot) => {
-      await bed()(bot)
+      await placeBed(bot)
       await bot.test.resetState()
       await assertNoDrops(bot)
     },

@@ -5,8 +5,7 @@ const { onceWithCleanup } = require('../../lib/promise_utils')
 module.exports = () => async (bot) => {
   const groundY = bot.test.groundY
 
-  const testX = 10
-  const testZ = 10
+  const { x: testX, z: testZ } = bot.entity.position.floored().offset(10, 0, 10)
   const floorY = groundY
 
   // Command feedback is sent immediately while block changes flush at tick

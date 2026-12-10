@@ -1,10 +1,9 @@
 const assert = require('assert')
-const { Vec3 } = require('vec3')
 const { once, onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = () => async (bot) => {
   const command = `/say ${Math.floor(Math.random() * 1000)}`
-  const commandBlockPos = new Vec3(1, 5, 1)
+  const commandBlockPos = bot.entity.position.floored().offset(1, 1, 1)
   const commandBlockPosText = commandBlockPos.toArray().join(' ')
 
   // Put and activate the command block
@@ -15,7 +14,7 @@ module.exports = () => async (bot) => {
 
   const [message] = await onceWithCleanup(bot, 'message', {
     timeout: 5000,
-    checkCondition: (message) => message.json.with[0] === command
+    checkCondition: (message) => message.json.with?.[0] === command
   })
   assert(message.json.translate === 'advMode.setCommand.success')
 }

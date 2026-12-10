@@ -1,10 +1,14 @@
 const assert = require('assert')
 const { Vec3 } = require('vec3')
-const { once, onceWithCleanup } = require('../../lib/promise_utils')
+const { onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = (version) => {
   async function runTest (bot, testFunction) {
     await testFunction(bot)
+  }
+
+  function entityGone (bot, entity) {
+    return onceWithCleanup(bot, 'entityGone', { timeout: 20000, checkCondition: gone => gone.id === entity.id })
   }
 
   const tests = []
@@ -30,7 +34,7 @@ module.exports = (version) => {
     const entity = bot.nearestEntity(o => o.name === name)
     assert(entity?.name === name)
     bot.attack(entity)
-    await once(bot, 'entityGone')
+    await entityGone(bot, entity)
     await bot.test.setBlock({ z: 1, blockName: 'air', relative: true })
   })
 
@@ -51,21 +55,21 @@ module.exports = (version) => {
     bot.chat('/fill ~-1 ~-1 ~-1 ~1 ~-1 ~-3 air')
     await emptied
     bot.attack(entity)
-    await once(bot, 'entityGone')
+    await entityGone(bot, entity)
   })
 
   addTest('place summon egg', async (bot) => {
     let command
     if (bot.registry.isOlderThan('1.9')) {
-      command = '/give @p spawn_egg 1 54' // 1.8
+      command = `/give ${bot.username} spawn_egg 1 54` // 1.8
     } else if (bot.registry.isOlderThan('1.11')) {
-      command = '/give @p spawn_egg 1 0 {EntityTag:{id:Zombie}}' // 1.9 / 1.10
+      command = `/give ${bot.username} spawn_egg 1 0 {EntityTag:{id:Zombie}}` // 1.9 / 1.10
     } else if (bot.registry.isOlderThan('1.12')) {
-      command = '/give @p spawn_egg 1 0 {EntityTag:{id:minecraft:zombie}}' // 1.11
+      command = `/give ${bot.username} spawn_egg 1 0 {EntityTag:{id:minecraft:zombie}}` // 1.11
     } else if (bot.registry.isOlderThan('1.13')) {
-      command = '/give @p spawn_egg 1 0 {EntityTag:{id:zombie}}' // 1.12
+      command = `/give ${bot.username} spawn_egg 1 0 {EntityTag:{id:zombie}}` // 1.12
     } else {
-      command = '/give @p zombie_spawn_egg 1' // >1.12
+      command = `/give ${bot.username} zombie_spawn_egg 1` // >1.12
     }
     await bot.test.awaitItemReceived(command)
     const zombie = await bot.placeEntity(bot.blockAt(bot.entity.position.offset(0, 0, 1)), new Vec3(0, 1, 0))
@@ -94,7 +98,7 @@ module.exports = (version) => {
     const entity = bot.nearestEntity(o => o.name === name)
     assert(entity?.name === name)
     bot.attack(entity)
-    await once(bot, 'entityGone')
+    await entityGone(bot, entity)
   })
 
   return tests

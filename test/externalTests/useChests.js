@@ -1,4 +1,3 @@
-const { Vec3 } = require('vec3')
 const assert = require('assert')
 const { once } = require('../../lib/promise_utils')
 
@@ -7,14 +6,13 @@ module.exports = () => async (bot) => {
   // openContainer and placeBlock turn to face the block before acting.
   bot.physics.yawSpeed = bot.physics.pitchSpeed = 1e3
 
-  bot.test.groundY = bot.supportFeature('tallWorld') ? -60 : 4
-
-  const smallChestLocation = new Vec3(0, bot.test.groundY, -1)
-  const largeChestLocations = [new Vec3(0, bot.test.groundY, 1), new Vec3(1, bot.test.groundY, 1)]
-  const smallTrappedChestLocation = new Vec3(1, bot.test.groundY, 0)
+  const origin = bot.entity.position.floored()
+  const smallChestLocation = origin.offset(0, 0, -1)
+  const largeChestLocations = [origin.offset(0, 0, 1), origin.offset(1, 0, 1)]
+  const smallTrappedChestLocation = origin.offset(1, 0, 0)
   const largeTrappedChestLocations = [
-    new Vec3(-1, bot.test.groundY, 1),
-    new Vec3(-1, bot.test.groundY, 0)
+    origin.offset(-1, 0, 1),
+    origin.offset(-1, 0, 0)
   ]
   const chestSlot = 36
   const trappedChestSlot = 37

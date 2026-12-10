@@ -12,27 +12,35 @@ module.exports = () => async (bot) => {
   // into a creative slot, so there the rod must come from a server /give.
   const lure = (bot.supportFeature('fishingBiteDelayMaxTicks') - 100) / 100
   if (bot.supportFeature('enchantmentsComponentIsFlat')) {
-    await bot.test.awaitItemReceived(`/give @a minecraft:fishing_rod[minecraft:enchantments={"minecraft:lure":${lure}}] 1`)
+    await bot.test.give(`minecraft:fishing_rod[minecraft:enchantments={"minecraft:lure":${lure}}]`)
   } else if (bot.supportFeature('itemsWithComponents')) {
-    await bot.test.awaitItemReceived(`/give @a minecraft:fishing_rod[minecraft:enchantments={levels:{"minecraft:lure":${lure}}}] 1`)
+    await bot.test.give(`minecraft:fishing_rod[minecraft:enchantments={levels:{"minecraft:lure":${lure}}}]`)
   } else {
     const rod = new Item(bot.registry.itemsByName.fishing_rod.id, 1, 0)
     rod.enchants = [{ name: 'lure', lvl: lure }]
     await bot.test.setInventorySlot(36, rod)
   }
   await bot.lookAt(bot.entity.position) // dont force the position
-  bot.fish()
 
-  await new Promise((resolve, reject) => {
-    function onPlayerCollect (collector, collected) {
-      if (collected.name.toLowerCase() === 'item' || collected.type === 'object') {
-        bot.test.sayEverywhere('I caught: ' + collected.displayName)
-        bot.removeListener('playerCollect', onPlayerCollect)
-        resolve()
+  // The bot must reel in within 20 ticks of the bite. At triple speed that is still a third of a
+  // second, enough unless the suite runs through the latency proxy.
+  if (!bot.test.latencyMs) await bot.test.setTickRate(60)
+  try {
+    bot.fish()
+
+    await new Promise((resolve, reject) => {
+      function onPlayerCollect (collector, collected) {
+        if (collected.name.toLowerCase() === 'item' || collected.type === 'object') {
+          bot.test.sayEverywhere('I caught: ' + collected.displayName)
+          bot.removeListener('playerCollect', onPlayerCollect)
+          resolve()
+        }
       }
-    }
-    bot.on('playerCollect', onPlayerCollect)
-  })
+      bot.on('playerCollect', onPlayerCollect)
+    })
+  } finally {
+    await bot.test.setTickRate(20)
+  }
 
   bot.test.sayEverywhere('/weather clear')
 }

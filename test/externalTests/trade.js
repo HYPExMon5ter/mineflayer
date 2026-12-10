@@ -1,5 +1,5 @@
 const assert = require('assert')
-const { once } = require('../../lib/promise_utils')
+const { once, onceWithCleanup } = require('../../lib/promise_utils')
 
 module.exports = () => async (bot) => {
   const Item = require('prismarine-item')(bot.registry)
@@ -40,8 +40,7 @@ module.exports = () => async (bot) => {
   await commandSet
   bot.test.sayEverywhere(`/setblock ${redstoneBlockPos.toArray().join(' ')} redstone_block`) // Activate the command block
 
-  const [entity] = await once(bot, 'entitySpawn')
-  assert(entity.name === villagerType)
+  const [entity] = await onceWithCleanup(bot, 'entitySpawn', { timeout: 20000, checkCondition: entity => entity.name === villagerType })
 
   const villager = await bot.openVillager(entity)
   console.log('Opened villager')

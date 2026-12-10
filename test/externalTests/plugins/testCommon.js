@@ -1,9 +1,8 @@
 const { Vec3 } = require('vec3')
 
-const { spawn } = require('child_process')
-const process = require('process')
 const assert = require('assert')
 const { sleep, onceWithCleanup } = require('../../../lib/promise_utils')
+const { startExample } = require('../../common/exampleWorker')
 const trace = require('../../common/trace')
 
 const timeout = 5000
@@ -31,6 +30,8 @@ function inject (bot, wrap) {
     }
   })
   bot.test.groundY = bot.supportFeature('tallWorld') ? -60 : 4
+  // The block resetState stands the bot on; tests build around the bot
+  bot.test.origin = new Vec3(0, bot.test.groundY, 0)
   bot.test.sayEverywhere = sayEverywhere
   bot.test.clearInventory = clearInventory
   bot.test.becomeSurvival = becomeSurvival
@@ -49,6 +50,9 @@ function inject (bot, wrap) {
   bot.test.digChecked = digChecked
   bot.test.removeDrops = removeDrops
   bot.test.isDroppedItem = isDroppedItem
+  bot.test.give = (itemSpec, count = 1) => bot.test.awaitItemReceived(`/give ${bot.username} ${itemSpec} ${count}`)
+  bot.test.sprintTicks = sprintTicks
+  bot.test.setTickRate = setTickRate
   bot.test.wait = function (ms) {
     return new Promise((resolve) => { setTimeout(resolve, ms) })
   }
@@ -190,23 +194,30 @@ function inject (bot, wrap) {
     bot.inventory.on('updateSlot', () => { dropsMaybePresent = true })
   })
 
-  // always leaves you in creative mode
-  async function resetState () {
-    await becomeCreative()
-    bot.creative.startFlying()
+  // Always leaves you in creative mode. Blocks that changed since the last reset are repaired;
+  // `mutatesBlocks: false` says that none did.
+  async function resetState ({ mutatesBlocks = true } = {}) {
+    if (tickRate !== 20) await setTickRate(20) // a test that timed out has not restored it yet
+    // The server leaves survival before it teleports, so a bot brought down from the air takes no
+    // fall damage
+    const creative = becomeCreative().then(() => bot.creative.startFlying())
     if (bot.quickBarSlot !== 0) bot.setQuickBarSlot(0)
-    // Tests build in the columns around the origin: the bot must be on the
-    // origin block's centre, not merely within a block of it.
-    const origin = new Vec3(0.5, bot.test.groundY, 0.5)
-    if (bot.entity.position.distanceTo(origin) >= 0.1) {
-      await teleport(origin)
-      await bot.waitForChunksToLoad()
+    const hadWorldDirty = worldDirty && mutatesBlocks
+    const returnToOrigin = async () => {
+      // Tests build in the columns around the origin: the bot must be on the
+      // origin block's centre, not merely within a block of it.
+      const centre = bot.test.origin.offset(0.5, 0, 0.5)
+      // The knockback of an explosion must not carry the bot off again
+      bot.entity.velocity.set(0, 0, 0)
+      if (bot.entity.position.distanceTo(centre) >= 0.1) {
+        await teleport(centre)
+        await bot.waitForChunksToLoad()
+      }
     }
-    const hadWorldDirty = worldDirty
-    if (worldDirty) {
-      await resetBlocksToSuperflat()
-      worldDirty = false
-    }
+    await Promise.all([creative, returnToOrigin().then(async () => {
+      if (hadWorldDirty) await resetBlocksToSuperflat()
+    })])
+    if (hadWorldDirty) worldDirty = false
     // After the fills, which drop items themselves: from 1.13, removing one half of a bed breaks the
     // other, which drops the bed item. When resetBlocksToSuperflat() ran, it already issued /kill
     // in the same command batch, so only wait for any client-visible drops to disappear.
@@ -249,7 +260,7 @@ function inject (bot, wrap) {
         return isGameModeChange && Math.floor(packet.gameMode) === modeId
       }
     })
-    wrap.writeServer(`gamemode ${mode} flatbot\n`)
+    wrap.writeServer(`gamemode ${mode} ${bot.username}\n`)
     await gameModePromise
   }
 
@@ -280,8 +291,9 @@ function inject (bot, wrap) {
       const key = msg.translate ?? msg.json?.extra?.[0]?.translate
       if (key === 'commands.clear.success' || key === 'commands.clear.success.single') {
         if (!hasItems()) return
+        // Short: what is left can be an item that only the client believes in
         const cleared = await onceWithCleanup(bot.inventory, 'updateSlot', {
-          timeout: 600,
+          timeout: 100,
           checkCondition: () => !hasItems()
         }).then(() => true, () => false)
         if (cleared) return
@@ -304,7 +316,7 @@ function inject (bot, wrap) {
     // update packets on 1.21.9+.)
     let stoneSlot = null
     for (let attempt = 0; attempt < 3; attempt++) {
-      bot.chat('/give @a stone 1')
+      bot.chat(`/give ${bot.username} stone 1`)
       const got = await onceWithCleanup(bot.inventory, 'updateSlot', {
         timeout: 3000,
         checkCondition: (slot, oldItem, newItem) => newItem?.name === 'stone'
@@ -345,6 +357,28 @@ function inject (bot, wrap) {
     throw new Error('the server game time did not advance')
   }
 
+  // /tick, which changes how fast the server ticks, came with 1.20.3. Before it, these do nothing.
+  const hasTickCommand = bot.registry.version['>=']('1.20.3')
+
+  // Runs the next ticks as fast as the server can, and resolves once they have run and the bot has
+  // received what they sent.
+  async function sprintTicks (ticks) {
+    if (!hasTickCommand) return
+    const sprinted = onceWithCleanup(bot, 'messagestr', { timeout: 10000 + ticks * 50, checkCondition: message => message.includes('Sprint completed') })
+    bot.chat(`/tick sprint ${ticks}`)
+    await sprinted
+  }
+
+  // Vanilla runs 20 ticks per second. The caller restores that in a finally.
+  let tickRate = 20
+  async function setTickRate (rate) {
+    if (!hasTickCommand) return
+    const changed = onceWithCleanup(bot._client, 'set_ticking_state', { timeout, checkCondition: state => state.tick_rate === rate })
+    tickRate = rate
+    wrap.writeServer(`tick rate ${rate}\n`)
+    await changed
+  }
+
   // you need to be in creative mode for this to work
   async function setInventorySlot (targetSlot, item) {
     assert(item === null || item.name !== 'unknown', `item should not be unknown ${JSON.stringify(item)}`)
@@ -379,9 +413,9 @@ function inject (bot, wrap) {
     return bot.creative.flyTo(bot.entity.position.plus(delta))
   }
 
-  async function tellAndListen (to, what, listen) {
+  async function tellAndListen (to, what, listen, replyTimeout = timeout) {
     const chatMessagePromise = onceWithCleanup(bot, 'chat', {
-      timeout,
+      timeout: replyTimeout,
       checkCondition: (username, message) => username === to && listen(message)
     })
 
@@ -437,10 +471,10 @@ function inject (bot, wrap) {
         checkCondition: message => message.json.translate === 'multiplayer.player.joined'
       })
       childBotName = message.json.with[0].insertion
-      bot.chat(`/tp ${childBotName} 50 ${bot.test.groundY} 0`)
+      const targetPos = bot.test.origin.offset(50, 0, 0)
+      bot.chat(`/tp ${childBotName} ${targetPos.x} ${targetPos.y} ${targetPos.z}`)
       // Wait for the child entity to arrive at the teleport target,
       // confirming the server has processed the TP
-      const targetPos = new Vec3(50, bot.test.groundY, 0)
       while (!bot.players[childBotName]?.entity ||
              bot.players[childBotName].entity.position.distanceTo(targetPos) > 5) {
         await sleep(25)
@@ -457,41 +491,28 @@ function inject (bot, wrap) {
       return run(childBotName)
     }
 
-    const child = spawn('node', [file, '127.0.0.1', `${bot.test.port}`])
-
-    // Useful to debug child processes:
-    child.stdout.on('data', (data) => { console.log(`${data}`) })
-    child.stderr.on('data', (data) => {
-      childOutput += data
-      console.error(`${data}`)
+    const example = startExample(file, ['127.0.0.1', `${bot.test.port}`], {
+      version: bot.version,
+      onStdout: (data) => console.log(`${data}`),
+      onStderr: (data) => {
+        childOutput += data
+        console.error(`${data}`)
+      }
     })
 
-    // Neither wait above settles if the example process dies (an uncaught
+    // Neither wait above settles if the example dies (an uncaught
     // chunk-load timeout, say), so without this the attempt just hangs until
     // mocha's timeout.
-    const childDied = onceWithCleanup(child, 'close', { signal: abort.signal })
-      .then(([code, signal]) => {
-        throw new Error(`${file} exited before the test finished (code ${code}, signal ${signal})`)
-      })
+    const childDied = example.exited.then((how) => {
+      throw new Error(`${file} exited before the test finished (${how})`)
+    })
 
     const closeExample = async (err) => {
       // Drop this attempt's listeners first, so a retry never inherits them.
       abort.abort(err ?? new Error(`${file} finished`))
       if (runningExample === abort) runningExample = null
 
-      if (child.exitCode !== null || child.signalCode !== null) {
-        console.log(`process ${child.pid} already exited (code ${child.exitCode}, signal ${child.signalCode})`)
-      } else {
-        console.log('kill process ' + child.pid)
-        try {
-          process.kill(child.pid, 'SIGTERM')
-          const [code] = await onceWithCleanup(child, 'close', { timeout: 5000 })
-          console.log('close requested', code)
-        } catch (e) {
-          console.log(e)
-          console.log('process termination failed, process may already be closed')
-        }
-      }
+      await example.stop()
 
       if (err) {
         throw err
@@ -589,13 +610,14 @@ function inject (bot, wrap) {
   }
 
   function selfKill () {
-    bot.chat('/kill @p')
+    bot.chat(`/kill ${bot.username}`)
   }
 
   // /kill only starts the death animation (~1s before the server removes the entity
   // and frees its hitbox). Teleporting it out of tracking range first removes it from
   // the area immediately while /kill still cleans it up server-side.
   async function killEntity (entity) {
+    if (!bot.entities[entity.id]) return // gone along with the entity that rode it
     const gone = onceWithCleanup(bot, 'entityGone', { timeout: 5000, checkCondition: (e) => e.id === entity.id })
     bot.chat(`/tp @e[type=${entity.name}] ~ 200 ~`)
     bot.chat(`/kill @e[type=${entity.name}]`)

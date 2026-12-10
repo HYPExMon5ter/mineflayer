@@ -51,7 +51,10 @@ module.exports = () => async (bot) => {
     assert.strictEqual(name, 'inventory')
     bot.chat('/op inventory') // to counteract spawn protection
     bot.chat('/clear inventory')
-    await bot.test.setBlock({ x: 52, y: bot.test.groundY, z: 0, blockName: 'crafting_table' })
+    // Two blocks from the example, wherever runExample put it
+    const { x, z } = bot.players[name].entity.position.floored().offset(2, 0, 0)
+    const y = bot.test.groundY
+    await bot.test.setBlock({ x, y, z, blockName: 'crafting_table' })
     bot.chat('/give inventory dirt 64')
     bot.chat('/give inventory stick 7')
     bot.chat('/give inventory iron_ore 64')
@@ -63,7 +66,7 @@ module.exports = () => async (bot) => {
       await makeTest(test.command, test.wantedMessage)()
     }
     // cleanup
-    bot.chat(`/setblock 52 ${bot.test.groundY} 0 air`)
+    bot.chat(`/setblock ${x} ${y} ${z} air`)
 
     function makeTest (inStr, outStr) {
       return () => bot.test.tellAndListen(name, inStr, makeListener(outStr))

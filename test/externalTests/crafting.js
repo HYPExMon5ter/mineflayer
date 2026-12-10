@@ -51,7 +51,7 @@ module.exports = () => async (bot) => {
   await bot.test.becomeSurvival()
   await craft(1, craftItem)
   await bot.test.setBlock({ x: 1, y: 0, z: 0, relative: true, blockName: 'crafting_table' })
-  await bot.test.awaitItemReceived('/give @p stick 7')
+  await bot.test.awaitItemReceived(`/give ${bot.username} stick 7`)
   const craftingTable = bot.findBlock({ matching: blocksByName.crafting_table.id })
   await bot.craft(bot.recipesFor(itemsByName.ladder.id, null, null, true)[0], 1, craftingTable)
 }

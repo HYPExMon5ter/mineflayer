@@ -15,11 +15,13 @@ module.exports = () => async (bot) => {
 
   // A dimension change puts the player on portal cooldown for 10 ticks, and the server
   // refreshes that cooldown every tick the player stands in any portal, so the bot must be
-  // clear of every portal for more than 10 ticks before it enters the next one. update_time
-  // arrives every 20 server ticks, so two of them prove at least 20 ticks have passed.
+  // clear of every portal for more than 10 ticks before it enters the next one. Servers that
+  // cannot sprint through them send update_time every 20 ticks, so two of them prove at least 20
+  // ticks have passed. Generating the Nether can stall an old server for over 10 seconds.
   const portalCooldown = async () => {
-    await onceWithCleanup(bot, 'time', { timeout: 10000 })
-    await onceWithCleanup(bot, 'time', { timeout: 10000 })
+    if (bot.registry.version['>=']('1.20.3')) return bot.test.sprintTicks(25)
+    await onceWithCleanup(bot, 'time', { timeout: 30000 })
+    await onceWithCleanup(bot, 'time', { timeout: 30000 })
   }
   // A failed attempt leaves its portal standing until the next reset's fills
   // remove it, and the reset teleports the bot to the origin first. Portals

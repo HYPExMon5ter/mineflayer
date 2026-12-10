@@ -1,4 +1,3 @@
-const { Vec3 } = require('vec3')
 const assert = require('assert')
 const { onceWithCleanup } = require('../../lib/promise_utils')
 
@@ -18,7 +17,7 @@ module.exports = () => async (bot) => {
   await bot.test.setInventorySlot(bot.inventory.hotbarStart, new (require('prismarine-item')(bot.registry))(stoneId, 1))
 
   // Place a chest next to the bot and open it
-  const chestPos = new Vec3(1, bot.test.groundY, 0)
+  const chestPos = bot.entity.position.floored().offset(1, 0, 0)
   await bot.test.setBlock({ x: chestPos.x, y: chestPos.y, z: chestPos.z, blockName: 'chest' })
   const chest = await bot.openContainer(bot.blockAt(chestPos))
 

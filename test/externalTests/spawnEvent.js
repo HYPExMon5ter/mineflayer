@@ -11,7 +11,7 @@ module.exports = () => async (bot) => {
     version: bot.version
   })
   const leave = async (spawnBot) => {
-    const left = once(bot, 'playerLeft')
+    const left = onceWithCleanup(bot, 'playerLeft', { timeout: 20000, checkCondition: player => player.username === 'spawnbot' })
     spawnBot.end()
     // Wait for the server to process the disconnection
     await left

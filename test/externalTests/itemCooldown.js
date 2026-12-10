@@ -22,7 +22,8 @@ module.exports = () => async (bot) => {
   } finally {
     // A pearl thrown upward can land during the next test, even teleporting
     // its owner back across dimensions. Do not leak projectiles into it.
-    bot.chat(`/kill @e[type=${pearl.name}]`)
+    const nearby = bot.registry.isOlderThan('1.13') ? 'r=32' : 'distance=..32'
+    bot.chat(`/kill @e[type=${pearl.name},${nearby}]`)
     await bot.test.awaitCommandsProcessed('cooldown-pearl-removed')
   }
 }

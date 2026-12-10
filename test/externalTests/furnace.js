@@ -88,7 +88,10 @@ module.exports = () => async (bot) => {
   }
   await merged
   // 5 more ticks complete the porkchop; the output arrives before the reset cook time
-  if (furnace.outputItem() === null) await waitForCookTime('the smelted output', () => furnace.outputItem() !== null, 20)
+  if (furnace.outputItem() === null) {
+    const smelted = waitForCookTime('the smelted output', () => furnace.outputItem() !== null, 20)
+    await Promise.all([smelted, bot.test.sprintTicks(10)])
+  }
   assert.strictEqual(furnace.outputItem(), furnace.slots[2])
   assert.strictEqual(furnace.outputItem().type, cookedPorkchopId)
   assert.strictEqual(furnace.outputItem().count, 1)
